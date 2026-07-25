@@ -1,0 +1,101 @@
+# Importing capture nights
+
+The manual for getting data from the scopes into the library. Written for a
+returning user: read it once, then come back after a month away and pick up at
+"The routine". (USAGE.md is the terse all-scripts reference; this is the
+narrative for the import pipeline specifically.)
+
+## The picture
+
+Your data lives in four places, and it only ever moves left to right:
+
+```
+ import area              staging                     library                 dashboard
+ Astro_imports/     →     _sessions to organize/  →   M 81 Bodes Galaxy/  →   tracker.db + html/xlsx
+ (CCC owns this)          (the review shelf)          (permanent home)        (derived, rebuildable)
+```
+
+Three scripts, one per move. Each one advances data exactly one stop and never
+touches the stops behind it:
+
+| Move | Script | What it does | What it can never do |
+|---|---|---|---|
+| import area → staging | `intake.py` | builds correctly-named session folders and **copies** frames in (hash-verified, recorded in a ledger) | modify or delete anything in the import area |
+| staging → library | `preflight.py` | validates each staged folder, **moves** the passing ones into their target folder | move a failing session; touch the library otherwise |
+| library → dashboard | `refresh.py` | rescans the library and regenerates the database, dashboard, and spreadsheet | change any image file |
+
+## The one rule
+
+**Bare command = preview. `--apply` = do it.** Every mutating script prints
+exactly what it *would* do and stops; nothing on disk changes until you add
+`--apply`. There is no command in this system you can damage anything by
+running bare. When in doubt, run it bare and read.
+
+## The routine (after a capture night, or a month of them)
+
+```bash
+python3 intake.py               # 1  read the plan: what's new, what's already in the library
+python3 intake.py --apply       # 2  copy it into staging — ends with a validation verdict per session
+python3 preflight.py --apply    # 3  file the passing sessions into the library
+python3 refresh.py              # 4  rebuild the dashboard (backfills notes automatically)
+```
+
+Each step's output ends by telling you the next command. What to actually read:
+
+- **Step 1, the plan:** the `totals:` line (how much will copy) and the
+  `attention` block (anything odd — duplicates, holds, mismatches). The
+  closing `plan equation … remainder 0` is the system auditing itself; a
+  nonzero remainder means *stop, something's wrong with the tool, not your
+  data*.
+- **Step 2** prints, for every session it stages, the same
+  `[OK]/[WARN]/[FAIL]` verdict preflight will use — so you already know what
+  step 3 will file.
+- **Step 3** moves `OK` sessions, leaves `WARN`s (add `--force` to file those
+  too), and never moves `FAIL`s. Each session shows a `from intake run N`
+  line tying it back to step 2; a folder marked `hand-dropped` is something
+  *you* put in staging, not intake.
+- **Step 4** — no reading needed; open the dashboard.
+
+Skipped a month? Nothing changes. The plan is computed fresh from what's on
+disk every time — anything already imported says so and is skipped; only the
+new nights copy. There is no state for you to remember between runs; the
+ledger and the library *are* the state.
+
+## Why two import scripts and not one?
+
+They answer different questions with different failure domains. `intake.py`
+answers *"did every byte get off the device intact?"* — copy, hash-verify,
+ledger. `preflight.py` answers *"does this folder deserve to enter the
+library?"* — naming grammar, registry membership, collisions. They stay
+separate because preflight guards the door for **everything**, including
+sessions you build by hand with PostHaste — and because staging in the middle
+is your review shelf: data can sit there for a week while you decide.
+
+## Everything else is for a *situation*, not the routine
+
+| Something happened | Run |
+|---|---|
+| "Did every past import survive? (bit-rot / deleted-by-hand check)" | `intake.py --audit` (add `--deep` to re-hash every byte) |
+| "I deleted/renamed staged stuff by hand and the plan is holding files" | put it back, or `intake.py --apply --reimport` for fresh copies |
+| "What's on the devices, without planning anything?" | `intake.py --census` |
+| "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
+| "Which config, sources, rigs am I actually using?" | `intake.py --show-config` |
+| "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
+| "Quick dashboard re-render after editing a manifest, nothing mounted" | `refresh.py --no-scan` (skips the notes backfill too; `--notes` forces it) |
+
+## Where the knobs live
+
+One config file per concern, all under `_organization/`:
+
+- `intake.toml` — the devices: `[[source]]` dump roots, `[[rig]]`
+  camera→scope+sensor mappings (with dated history for equipment swaps),
+  `[[ignore]]` never-imports, and the `[intake]` settings (staging, ledger,
+  timezone — only card-dump mtimes use the timezone; filename stamps are
+  device-local everywhere).
+- `tracker/config.toml` — the libraries: where Stream and Peak are mounted,
+  plus the mirror folder.
+- The registry folders (`target folders/`, `scope_values/`, …) — the
+  controlled vocabularies preflight validates against.
+
+The routine never touches these; they change when *equipment or storage*
+changes.
