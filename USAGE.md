@@ -58,6 +58,11 @@ populated files they become live out in the libraries.
 
 ## Importing a capture night (intake)
 
+> First time, or back after a month away? Read **`docs/IMPORTING.md`** — the
+> narrative manual for the whole import pipeline (the data-flow picture, the
+> 4-command routine, and why intake and preflight are separate scripts). This
+> section is the terse reference.
+
 CCC clones each capture device into the import area; `intake.py` turns those
 device dumps into correctly-named staged session folders. The import area is
 **never modified** — intake only reads it; the only writes are verified copies
@@ -156,8 +161,9 @@ python3 intake.py --apply             # stage the new sessions
 python3 preflight.py                  # validate the staged sessions (report only)
 python3 preflight.py --apply          # file the passing ones into the library
                                       #   --force also files WARNs; FAILs never move
-python3 refresh.py --notes            # rescan -> DB -> dashboard + xlsx -> mirror
-                                      #   --notes back-fills moon/weather in notes.toml
+python3 refresh.py                    # rescan -> DB -> dashboard + xlsx -> mirror
+                                      #   (includes the moon/weather notes backfill;
+                                      #   --no-notes skips it)
 ```
 
 Preflight's report links back to intake: every staged session shows a `from`
@@ -170,7 +176,8 @@ waiting there. The link reads the production intake setup only
 scratch are invisible to it — and it degrades silently when neither exists.
 
 `refresh.py --no-scan` re-renders without rescanning (e.g. after editing a
-manifest); `--no-mirror` skips copying the outputs to the `[mirror]` folder.
+manifest) — the offline mode, so it skips the notes backfill too (`--notes`
+forces it); `--no-mirror` skips copying the outputs to the `[mirror]` folder.
 
 ## What should I work on?
 
@@ -353,7 +360,7 @@ renames of the detection logic.
 
 Both resolved matches are also stamped into each session's `notes.toml` as
 `[calibration] flats_match` / `bias_match` by `populate_notes.py` (usually via
-`refresh.py --notes`). Those two keys are tracker-owned: refreshed on every run
+a normal `refresh.py`). Those two keys are tracker-owned: refreshed on every run
 from the last scan's DB, and inserted when a file predates them. The
 `flats`/`bias` pointers are yours; the `*_match` lines are the tracker's answer
 — don't hand-edit them.
@@ -425,7 +432,7 @@ Machinery in `internal/` — chained by refresh or imported; run directly only w
 |---|---|---|
 | `internal/scan.py` | Scan → parse → SQLite only (no exports/mirror) | `--config`, `--no-validate`, `--quiet` |
 | `internal/export_html.py` / `internal/export_xlsx.py` | Regenerate one output from the DB | `--db`, `--out` |
-| `internal/populate_notes.py` | Back-fill moon/weather + stamp flats/bias matches into notes.toml (usually via `refresh --notes`) | `--dry-run`, `--no-weather`, `--only`, `--db` |
+| `internal/populate_notes.py` | Back-fill moon/weather + stamp flats/bias matches into notes.toml (runs on every normal `refresh.py`) | `--dry-run`, `--no-weather`, `--only`, `--db` |
 | `internal/validate.py` | Re-run the validation pass against the existing DB | `--db` |
 
 The five mutating scripts (`intake`, `preflight`, `catalog`, `promote`,

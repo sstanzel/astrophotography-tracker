@@ -2,13 +2,16 @@
 """
 refresh.py - one command to update the tracker end to end.
 
-Runs, in order: internal/scan.py (rescan the libraries into tracker.db) ->
+Runs, in order: internal/populate_notes.py (back-fill sky/weather in session
+notes) -> internal/scan.py (rescan the libraries into tracker.db) ->
 export_html.py (dashboard) -> export_xlsx.py (workbook) -> copy both generated
 files to the offline mirror (the [mirror] path in config.toml, e.g. OneDrive).
 
-    python3 refresh.py                # full refresh
-    python3 refresh.py --no-scan    # only re-render + mirror (after editing a
-                                      #   manifest/notes; skips the library scan)
+    python3 refresh.py                # full refresh (incl. the notes backfill)
+    python3 refresh.py --no-notes     # skip the sky/weather backfill
+    python3 refresh.py --no-scan      # only re-render + mirror (after editing a
+                                      #   manifest/notes; skips scan AND notes —
+                                      #   the offline mode; --notes forces them)
     python3 refresh.py --no-mirror    # ingest + render, but don't copy to mirror
 
 Any step failing stops the run (so you never mirror a stale/half-built file).
@@ -63,14 +66,21 @@ def main() -> None:
         "--no-mirror", action="store_true", help="don't copy the outputs to the [mirror] path"
     )
     ap.add_argument(
+        "--no-notes",
+        action="store_true",
+        help="skip the sky/weather backfill into session notes.toml",
+    )
+    ap.add_argument(
         "--notes",
         action="store_true",
-        help="first back-fill sky/weather in session notes.toml "
-        "(moon always; weather only for recent nights)",
+        help="force the notes backfill even with --no-scan "
+        "(bare runs already include it; kept for old habits)",
     )
     args = ap.parse_args()
 
-    if args.notes:
+    # Notes backfill is part of a normal refresh; --no-scan is the quick
+    # offline re-render, so it skips notes too unless --notes forces them.
+    if args.notes or not (args.no_notes or args.no_scan):
         run_step("populate_notes.py")
     if not args.no_scan:
         run_step("scan.py")

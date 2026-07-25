@@ -1291,7 +1291,7 @@ def run_apply(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
         f"\napply complete: {n_files:,} file(s), {_gb(n_bytes)}, run {run_id} recorded in the "
         f"ledger" + (f" — {n_failed} file(s) NOT copied (see above)" if n_failed else "")
     )
-    print("next: python3 preflight.py  (validate + file), then refresh.py --notes")
+    print("next: python3 preflight.py  (validate + file), then refresh.py")
     return 1 if n_failed else 0
 
 
