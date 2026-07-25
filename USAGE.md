@@ -160,6 +160,15 @@ python3 refresh.py --notes            # rescan -> DB -> dashboard + xlsx -> mirr
                                       #   --notes back-fills moon/weather in notes.toml
 ```
 
+Preflight's report links back to intake: every staged session shows a `from`
+line naming the intake run(s) that copied it (file count + last-copy date from
+the production ledger) or `not in the intake ledger — hand-dropped or
+pre-intake`; and when `_organization/intake.toml` stages somewhere OTHER than
+the folder preflight is scanning, the header warns and counts the sessions
+waiting there. The link reads the production intake setup only
+(`_organization/intake.toml` + its ledger) — dev/test configs staging to
+scratch are invisible to it — and it degrades silently when neither exists.
+
 `refresh.py --no-scan` re-renders without rescanning (e.g. after editing a
 manifest); `--no-mirror` skips copying the outputs to the `[mirror]` folder.
 

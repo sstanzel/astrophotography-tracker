@@ -56,6 +56,87 @@ STAGING_DIRNAME = "_sessions to organize"
 ADJACENT_SUFFIX = "_adjacent"
 
 
+# ==========================================================================
+# Intake link — provenance + staging-mismatch reporting (best-effort)
+# ==========================================================================
+# Reads the PRODUCTION intake setup only (_organization/intake.toml + its
+# ledger); dev/test configs stage to scratch locations preflight deliberately
+# knows nothing about. Everything here is optional: no intake config, no
+# ledger, or an unreadable one just means no provenance lines — preflight
+# never fails because of the link.
+INTAKE_CONFIG_NAME = "intake.toml"
+INTAKE_LEDGER_NAME = "intake_ledger.db"
+
+
+def load_intake_link(scanned_staging: str, default_staging: str | None) -> dict:
+    """The intake-side context for a preflight report.
+
+    Args:
+        scanned_staging: the folder this preflight run is scanning.
+        default_staging: the working library's `_sessions to organize` (what
+            an empty [intake] staging value resolves to), or None.
+
+    Returns:
+        {'provenance': {session name → 'intake run(s) … · N file(s) · date'},
+         'ledger_path': path or None (a readable ledger was found),
+         'other_staging': path or None (intake stages somewhere ELSE),
+         'other_count': sessions waiting in that other staging,
+         'note': one-line problem description, or ''}
+    """
+    import sqlite3
+    import tomllib
+
+    link: dict = {
+        "provenance": {},
+        "ledger_path": None,
+        "other_staging": None,
+        "other_count": 0,
+        "note": "",
+    }
+    staging_cfg = ledger_cfg = ""
+    cfg_path = astro_config.org_path(INTAKE_CONFIG_NAME)
+    if os.path.exists(cfg_path):
+        try:
+            with open(cfg_path, "rb") as fh:
+                settings = tomllib.load(fh).get("intake", {})
+            staging_cfg = str(settings.get("staging", "") or "")
+            ledger_cfg = str(settings.get("ledger", "") or "")
+        except tomllib.TOMLDecodeError as exc:
+            link["note"] = f"intake.toml unreadable ({exc}) — provenance skipped"
+            return link
+
+        intake_staging = staging_cfg or default_staging
+        if (
+            intake_staging
+            and os.path.isdir(intake_staging)
+            and os.path.realpath(intake_staging) != os.path.realpath(scanned_staging)
+        ):
+            link["other_staging"] = intake_staging
+            link["other_count"] = sum(
+                1
+                for d in os.listdir(intake_staging)
+                if not d.startswith(".") and os.path.isdir(os.path.join(intake_staging, d))
+            )
+
+    ledger_path = ledger_cfg or astro_config.org_path(INTAKE_LEDGER_NAME)
+    if os.path.exists(ledger_path):
+        try:
+            con = sqlite3.connect(f"file:{ledger_path}?mode=ro", uri=True)
+            rows = con.execute(
+                """SELECT session, MIN(run_id), MAX(run_id), COUNT(*), MAX(date(copied_utc))
+                   FROM files WHERE status = 'copied' GROUP BY session"""
+            ).fetchall()
+            con.close()
+        except sqlite3.Error as exc:
+            link["note"] = f"intake ledger unreadable ({exc}): {ledger_path}"
+            return link
+        link["ledger_path"] = ledger_path
+        for session, run_lo, run_hi, n, day in rows:
+            runs = f"run {run_lo}" if run_lo == run_hi else f"runs {run_lo}–{run_hi}"
+            link["provenance"][session] = f"intake {runs} · {n} file(s) · {day}"
+    return link
+
+
 def registry_names(subfolder: str) -> set[str]:
     """Return the controlled-vocabulary names under an _organization folder.
 
@@ -210,7 +291,6 @@ def check_session(
             except ValueError:
                 pass
 
-    kept_lights = kinds.get("light", 0) - rejected
     if kinds.get("light", 0) == 0:
         warnings.append("no light frames found")
     else:
@@ -239,7 +319,9 @@ def check_session(
 def main() -> None:
     """Parse arguments, run pre-flight over the staging folder, print a report."""
     libs = astro_config.load_libraries()
-    working = next((l for l in libs if l["role"] == "working" and os.path.isdir(l["path"])), None)
+    working = next(
+        (lib for lib in libs if lib["role"] == "working" and os.path.isdir(lib["path"])), None
+    )
     default_library = working["path"] if working else None
     default_staging = os.path.join(default_library, STAGING_DIRNAME) if default_library else None
 
@@ -282,12 +364,27 @@ def main() -> None:
     sensors = registry_names("sensor_values")
     combos = registry_names("scope+sensor_values")
 
+    link = load_intake_link(args.staging, default_staging)
+
     print(f"Pre-flight: {args.staging}")
     print(f"Library   : {args.library}")
     print(
         f"Registry  : {len(scopes)} scopes, {len(sensors)} sensors, {len(combos)} combos, "
-        f"{len(targets)} library targets\n"
+        f"{len(targets)} library targets"
     )
+    if link["note"]:
+        print(f"Intake    : {link['note']}")
+    if link["ledger_path"]:
+        print(
+            f"Intake    : ledger {link['ledger_path']} "
+            f"({len(link['provenance'])} session(s) recorded)"
+        )
+    if link["other_staging"]:
+        print(
+            f"Intake    : WARN intake stages to '{link['other_staging']}' — not this folder; "
+            f"{link['other_count']} session(s) are waiting there"
+        )
+    print()
 
     n_err = n_warn = n_filed = 0
     log_lines: list[str] = []
@@ -303,6 +400,11 @@ def main() -> None:
         )
         verdict = "FAIL" if errors else ("WARN" if warnings else "OK")
         print(f"[{verdict}] {sname}")
+        prov = link["provenance"].get(sname)
+        if prov:
+            print(f"    from  {prov}")
+        elif link["ledger_path"]:
+            print("    from  not in the intake ledger — hand-dropped or pre-intake")
         for e in errors:
             print(f"    ERROR {e}")
         for w in warnings:
