@@ -2,7 +2,7 @@
 """
 export_xlsx.py — generate the Excel tracker workbook from tracker.db.
 
-Reads the SQLite database produced by ingest.py and writes a clean multi-tab
+Reads the SQLite database produced by scan.py and writes a clean multi-tab
 workbook: Summary, Sessions, Targets, Calibration, QC Candidates, Integrations,
 Data Health — the same data the HTML dashboard shows.
 
@@ -13,10 +13,13 @@ the rollups stay live if a cell is edited by hand.
 Usage:
     python3 export_xlsx.py [--db PATH] [--out PATH]
 
-Run after ingest.py to refresh the workbook.
+Re-run refresh.py to update the workbook.
 """
 
 import os, sys, sqlite3, argparse, datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from metrics import summary_metrics  # noqa: E402
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -70,16 +73,17 @@ def write_sheet(ws, headers, rows, col_formats=None, freeze="A2"):
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
+    # tracker.db + the generated workbook live at the tracker root, one up.
+    tracker_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser(description="Generate the tracker xlsx from tracker.db")
-    ap.add_argument("--db", default=os.path.join(here, "tracker.db"))
+    ap.add_argument("--db", default=os.path.join(tracker_root, "tracker.db"))
     ap.add_argument(
-        "--out", default=os.path.join(here, "Astrophotography tracker (generated).xlsx")
+        "--out", default=os.path.join(tracker_root, "Astrophotography tracker (generated).xlsx")
     )
     args = ap.parse_args()
 
     if not os.path.exists(args.db):
-        sys.exit(f"Database not found: {args.db}\nRun ingest.py first.")
+        sys.exit(f"Database not found: {args.db}\nRun refresh.py first.")
 
     con = sqlite3.connect(args.db)
     con.row_factory = sqlite3.Row
@@ -115,7 +119,6 @@ def main():
     # L FlatsSource M FlatsLocation N DarkFlats O Darks P Bias Q BiasSource
     # R BiasLocation S Integration then stages/URL/FolderPath
     s_headers = [
-        "Library",
         "Target ID",
         "Catalog",
         "Name",
@@ -143,8 +146,18 @@ def main():
         "Publish",
         "Print",
         "AstroBin URL",
+        # Library rides with the path (filterable, but it's provenance detail,
+        # not the first thing you look at — moved from column A 2026-07-23).
+        "Library",
         "Folder Path",
     ]
+
+    def s_col(name):
+        """Column letter of a Sessions-sheet header. Cross-sheet formulas must
+        never hardcode letters — the 2026-07-12 Flats/Bias column additions
+        silently pointed the old $O/$S formulas at Darks/hours for two weeks."""
+        return get_column_letter(s_headers.index(name) + 1)
+
     s_rows = []
     for r in cur.execute("""
         SELECT s.library_id, s.target_id, t.catalog, t.common_name, s.scope, s.sensor,
@@ -162,7 +175,6 @@ def main():
         year = int(r["session_date"][:4]) if r["session_date"] else None
         s_rows.append(
             [
-                r["library_id"],
                 r["target_id"],
                 r["catalog"],
                 r["common_name"],
@@ -190,16 +202,27 @@ def main():
                 stage_text(r["stage_publish"]),
                 stage_text(r["stage_print"]),
                 r["astrobin_url"] or "",
+                r["library_id"],
                 r["folder_path"],
             ]
         )
-    write_sheet(ws, s_headers, s_rows, col_formats={8: "0", 19: "0.00"})
+    write_sheet(
+        ws,
+        s_headers,
+        s_rows,
+        col_formats={
+            s_headers.index("Year") + 1: "0",
+            s_headers.index("Integration (hours)") + 1: "0.00",
+        },
+    )
     n = len(s_rows)
-    # totals row with SUM formulas (bounded to data rows 2..n+1)
+    # totals row with SUM formulas (bounded to data rows 2..n+1); columns are
+    # found by header name, never by number (STYLE.md headline-metrics rule).
     tr = n + 2
     ws.cell(row=tr, column=1, value="TOTAL").font = BOLD_FONT
-    # Lights..Integration (skip the Flats/Bias Source + Location text columns)
-    for col in (9, 10, 11, 14, 15, 16, 19):
+    for name in ("Lights", "Rejected", "Flats", "Dark Flats", "Darks", "Bias",
+                 "Integration (hours)"):
+        col = s_headers.index(name) + 1
         L = get_column_letter(col)
         c = ws.cell(row=tr, column=col, value=f"=SUM({L}2:{L}{n+1})")
         c.font = BOLD_FONT
@@ -294,12 +317,20 @@ def main():
             1: tid,
             2: r["catalog"],
             3: r["common_name"],
-            4: f"=COUNTIF(Sessions!$B:$B,$A{row})",
-            5: f"=SUMIF(Sessions!$B:$B,$A{row},Sessions!$O:$O)",
-            6: f"=SUMIFS(Sessions!$O:$O,Sessions!$B:$B,$A{row},Sessions!$H:$H,2024)",
-            7: f"=SUMIFS(Sessions!$O:$O,Sessions!$B:$B,$A{row},Sessions!$H:$H,2025)",
-            8: f"=SUMIFS(Sessions!$O:$O,Sessions!$B:$B,$A{row},Sessions!$H:$H,2026)",
-            9: f"=SUMIF(Sessions!$B:$B,$A{row},Sessions!$I:$I)",
+            4: f"=COUNTIF(Sessions!${s_col('Target ID')}:${s_col('Target ID')},$A{row})",
+            5: f"=SUMIF(Sessions!${s_col('Target ID')}:${s_col('Target ID')},$A{row},"
+               f"Sessions!${s_col('Integration (hours)')}:${s_col('Integration (hours)')})",
+            6: f"=SUMIFS(Sessions!${s_col('Integration (hours)')}:${s_col('Integration (hours)')},"
+               f"Sessions!${s_col('Target ID')}:${s_col('Target ID')},$A{row},"
+               f"Sessions!${s_col('Year')}:${s_col('Year')},2024)",
+            7: f"=SUMIFS(Sessions!${s_col('Integration (hours)')}:${s_col('Integration (hours)')},"
+               f"Sessions!${s_col('Target ID')}:${s_col('Target ID')},$A{row},"
+               f"Sessions!${s_col('Year')}:${s_col('Year')},2025)",
+            8: f"=SUMIFS(Sessions!${s_col('Integration (hours)')}:${s_col('Integration (hours)')},"
+               f"Sessions!${s_col('Target ID')}:${s_col('Target ID')},$A{row},"
+               f"Sessions!${s_col('Year')}:${s_col('Year')},2026)",
+            9: f"=SUMIF(Sessions!${s_col('Target ID')}:${s_col('Target ID')},$A{row},"
+               f"Sessions!${s_col('Lights')}:${s_col('Lights')})",
             10: r["scopes"] or "",
             11: r["first_s"] or "",
             12: r["last_s"] or "",
@@ -528,7 +559,6 @@ def main():
             ORDER BY CASE vf.severity WHEN 'error' THEN 0
                      WHEN 'warning' THEN 1 ELSE 2 END, vf.code"""):
             v_rows.append([r["severity"], r["code"], r["scope"], r["location"], r["message"]])
-    n_findings = sum(1 for r in v_rows if r[0] in ("error", "warning"))
     wv = wb.create_sheet("Data Health")
     write_sheet(
         wv,
@@ -547,32 +577,17 @@ def main():
     wsum["A1"].font = TITLE_FONT
     wsum["A2"] = f"Generated {datetime.datetime.now():%Y-%m-%d %H:%M} from tracker.db"
     wsum["A2"].font = Font(name=FONT, italic=True, size=9, color="888888")
-    metrics = [
-        (
-            "Deep-sky integration (hours)",
-            f'=SUMIFS(Sessions!$O$2:$O${n+1},Sessions!$S$2:$S${n+1},"No")',
-            "0",
-        ),
-        ("Deep-sky sessions", f'=COUNTIF(Sessions!$S$2:$S${n+1},"No")', "0"),
-        ("Other-capture sessions", f'=COUNTIF(Sessions!$S$2:$S${n+1},"Yes")', "0"),
-        ("Kept light frames", f"=SUM(Sessions!$I$2:$I${n+1})", "#,##0"),
-        ("Rejected light frames", f"=SUM(Sessions!$J$2:$J${n+1})", "#,##0"),
-        ("Distinct targets", f"=COUNTA(Targets!$A$2:$A${len(t_rows)+1})", "0"),
-        ("Calibration sets tracked", f"=COUNTA(Calibration!$A$2:$A${len(c_rows)+1})", "0"),
-        (
-            "Calibration items needing attention",
-            '=COUNTIF(Calibration!$J:$J,"no master")+COUNTIF(Calibration!$J:$J,"stale (new raw)")+COUNTIF(Calibration!$J:$J,"stale (age)")',
-            "0",
-        ),
-        ("Multi-session integrations", n_integ, "0"),
-        ("Validation findings (error + warning)", n_findings, "0"),
-    ]
+    # Headline metrics come from internal/metrics.py — the ONE definition
+    # shared with the dashboard's KPI cards: same labels, same order, same
+    # numbers, written as values (formulas against sheet columns broke
+    # silently when the Sessions layout gained the Flats/Bias columns —
+    # never again; the sheets carry the detail, the Summary carries the DB).
     row = 4
-    for label, formula, fmt in metrics:
-        wsum.cell(row=row, column=1, value=label).font = BOLD_FONT
-        c = wsum.cell(row=row, column=2, value=formula)
+    for m in summary_metrics(con):
+        wsum.cell(row=row, column=1, value=m["label"]).font = BOLD_FONT
+        c = wsum.cell(row=row, column=2, value=m["value"])
         c.font = CELL_FONT
-        c.number_format = fmt
+        c.number_format = m["fmt"]
         c.fill = PatternFill("solid", start_color=BAND_BG)
         row += 1
     wsum.column_dimensions["A"].width = 36
@@ -596,7 +611,7 @@ def main():
     con.close()
     print(f"Wrote {args.out}")
     print(
-        f"  Sessions: {n} · Targets: {len(t_rows)} · Calibration: {len(c_rows)} "
+        f"  Sessions: {n} · Targets: {len(t_rows)} · Calibration needs rows: {len(c_rows)} "
         f"· Integrations: {n_integ} · Health findings: {len(v_rows)}"
     )
 

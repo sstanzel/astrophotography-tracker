@@ -2,14 +2,14 @@
 astro_config.py - shared configuration for the astrophotography tracker scripts.
 
 Capture-library locations are the one thing that varies between machines (and
-between users), so they live in config.toml next to these scripts. Everything
+between users), so they live in config.toml at the tracker root. Everything
 else - the _organization folder, locations.toml, plans.toml, the target-folder
 registry - is found RELATIVE to where these scripts live, so nothing else needs
 to be configured.
 
-    config.toml          <- edit this to add/remove/move libraries
-    astro_config.py      <- this file (shared by all the scripts)
-    ingest.py, populate_notes.py, clean_processing.py, validate.py, ...
+    tracker/config.toml           <- edit this to add/remove/move libraries
+    tracker/refresh.py, ...       <- the user-run commands
+    tracker/internal/             <- this file + the chained/imported modules
 
 Used by every script that touches the libraries:
     import astro_config
@@ -21,13 +21,22 @@ import datetime
 import os
 import re
 
-# This file lives in  {library}/_organization/tracker/ , so the
-# _organization folder is its parent directory and needs no configuration.
+# This file lives in  {library}/_organization/tracker/internal/ , so the
+# tracker root is its parent directory and _organization the grandparent -
+# neither needs any configuration.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-ORG_DIR = os.path.dirname(SCRIPT_DIR)  # .../_organization
-DEFAULT_CONFIG = os.path.join(SCRIPT_DIR, "config.toml")
+TRACKER_DIR = os.path.dirname(SCRIPT_DIR)  # .../_organization/tracker
+ORG_DIR = os.path.dirname(TRACKER_DIR)  # .../_organization
+DEFAULT_CONFIG = os.path.join(TRACKER_DIR, "config.toml")
 
 VALID_ROLES = ("working", "archive")
+
+# The capture location's IANA timezone. Session dates follow the night-of
+# convention (frames between local noon on day D and local noon on D+1 belong
+# to the session dated D). Filename stamps are device-local and need no zone;
+# this matters only where a date must come from an mtime (dslr card dumps in
+# intake — override via [intake] timezone).
+DEFAULT_TIMEZONE = "America/Denver"
 
 
 def org_path(*parts):
@@ -39,15 +48,15 @@ def org_path(*parts):
 def log_actions(script: str, lines: list[str]) -> None:
     """Append an --apply run's actions to the shared action log.
 
-    Every mutating script (file_masters, promote_masters, clean_processing,
-    preflight) records what it actually did - one line per move/rename/copy/
+    Every mutating script (preflight, intake,
+    catalog, promote, sweep) records what it actually did - one line per move/rename/copy/
     delete - to `_organization/dev/actions.log`, so "what touched my files?"
     is answerable after the terminal scrollback is gone. Append-only plain
     text; actions are rare, so the file grows by a few hundred bytes per run
     and is safe to delete at any time.
 
     Args:
-        script: the calling script's name, e.g. 'file_masters'.
+        script: the calling script's name, e.g. 'catalog'.
         lines: one already-formatted line per performed action. When empty
             (a preview, or an --apply that found nothing to do) nothing is
             written.

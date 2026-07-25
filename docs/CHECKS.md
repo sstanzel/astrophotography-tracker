@@ -3,15 +3,15 @@
 Every anomaly the tracker looks for, in one reviewable list. Two surfaces run
 them:
 
-- **Every ingest — `validate()`** (in `ingest.py`, re-runnable via
-  `validate.py`): *structural* checks — naming, dates, registry membership,
+- **Every scan — `validate()`** (in `internal/scan.py`, re-runnable via
+  `internal/validate.py`): *structural* checks — naming, dates, registry membership,
   manifests. Findings land in `validation_findings` and render as the
   dashboard's **Data Health** panel (CAL_* findings render in the coverage
   panel footer instead).
-- **Occasional — `scrub.py`**: *consistency* checks — the anomalies that hide
+- **Occasional — `audit.py`**: *consistency* checks — the anomalies that hide
   inside well-formed sessions (mixed capture settings, double-counted frames,
   cooler failures, cross-library duplicates). Read-only report for the initial
-  ingest of a new library or a periodic "spring cleaning"; nothing is written
+  scan of a new library or a periodic "spring cleaning"; nothing is written
   to the DB.
 
 Severities follow the house rule: **error** = wrong data or double-counting —
@@ -19,7 +19,7 @@ act now; **warning** = probably needs a decision; **info** = worth a look, may
 be intentional. This file is the source list for the paper's future
 data-quality section (see BACKLOG.md).
 
-## Every-ingest validation (`validate()` → Data Health panel)
+## Every-scan validation (`validate()` → Data Health panel)
 
 ### Tier 1 — session structure
 
@@ -34,7 +34,10 @@ data-quality section (see BACKLOG.md).
 | `UNPARSED_FITS` | warning | FITS files matching no filename grammar | Rename per the grammar, or move them out |
 | `UNKNOWN_SCOPE` / `UNKNOWN_SENSOR` | warning | Session token not in the registry | Add to the registry, or fix the folder name |
 | `UNPARSED_SESSION_NAME` | warning | Folder under a target not in 4-token grammar | Rename (see preflight) |
+| `TARGET_MISMATCH` | warning | Session token ≠ target its light frames name (compared via canonical key: separators/case/`_adjacent` stripped) | Rename the session + its notes/project/Results — or, when the difference is deliberate (device-catalog star name, folded alias), set `target_mismatch_ok = true` in the session's notes.toml |
 | `NOTES_MISSING` | info | No per-session notes.toml | Stamp from the template |
+| `SESSION_MISSING` | warning | Session row unseen in any scanned library (its own library WAS scanned; stale counts still in totals) | Moved to an offline library → clears on its next scan; renamed → see the successor hint; deleted on purpose → `forget.py "<session>"` |
+| `INTEGRATION_MISSING` | warning | Integration row's folder gone from every scanned library | Moved/renamed → new row exists, remove the old with `forget.py --integration`; deleted → same |
 
 ### Tier 2 — FITS-header cross-checks (one sampled light per session)
 
@@ -52,20 +55,20 @@ data-quality section (see BACKLOG.md).
 | `INTEGRATION_EMPTY` | error | No resolvable member sessions | Fix the membership rule |
 | `REGISTRY_MISSING` | warning | Target folder with no registry entry | Add the registry directory |
 | `CAL_UNKNOWN_CAMERA` | warning | Bias/Dark camera folder not in sensor_values | Rename the folder to the registry name |
-| `INTEGRATION_NO_MANIFEST` | warning | integrations/ folder without integration.toml | Scaffold with new_integration.py |
+| `INTEGRATION_NO_MANIFEST` | warning | integrations/ folder without integration.toml | Scaffold with `integration.py new` |
 | `INTEGRATION_KIND_MISMATCH` | warning | Declared kind ≠ what the members imply | Fix the manifest |
 | `INTEGRATION_SINGLE_MEMBER` | warning | Multi-session integration with one member | Confirm intent, or add the members |
 | `REGISTRY_ORPHAN` | info | Registry entry with no library folder | Fine for planned targets |
 | `CAL_EMPTY` | info | Calibration folder with no frames | Delete the shell |
 
-## Occasional scrub (`scrub.py`)
+## Occasional audit (`audit.py`)
 
 ### Errors — wrong totals or corrupt data
 
 | Code | What it looks for | Typical remedy |
 |---|---|---|
 | `DUPLICATE_FRAME` | Same light (capture timestamp + counter) counted twice in a session | Delete the extra copy — hours are inflated |
-| `SCRATCH_FRAME` | Frames ingested from `PI Process/` / `PI Magic/` scratch | `clean_processing.py`, then re-ingest |
+| `SCRATCH_FRAME` | Frames counted from `PI Process/` / `PI Magic/` scratch | `sweep.py`, then re-run `refresh.py` |
 | `MIXED_CAMERA` | Two camera tokens among one session's lights | Move the foreign frames to their own session |
 | `CROSS_LIBRARY_DUPLICATE` | Same session folder on more than one library (the DB's unique key hides this) | Keep one copy; archive or delete the other |
 | `ZERO_BYTE_FRAME` | 0-byte frame file | Delete; re-transfer if the original exists |
@@ -79,6 +82,7 @@ data-quality section (see BACKLOG.md).
 | `MIXED_BINNING` | Kept lights at more than one binning | Same treatment as mixed gain |
 | `TEMP_RUNAWAY` | Cooled sensor spread >5 °C across kept lights | Check the cooler; consider culling the warm subs |
 | `ALL_REJECTED` | Every light rejected — total-loss night | Reshoot or retire the session |
+| `NIGHT_OF_DATE` | Session folder dated by its morning: the lights' civil night (noon-rollover, device-local stamps) differs from the folder date. Deep-sky only; other-capture (daytime Moon/Sun, EAA) exempt | Latent duplicate-import trap — intake's ±1-day probe covers it; rename to the night-of date when convenient |
 | `CAL_NESTED_SET` | Calibration set folder nested inside another (WBPP `master/`+`logs/` leftovers) | File the master next to the raws, remove the subfolder |
 | `FLATS_HOST_EMPTY` | Sibling-flats pointer to a session with no flats | Fix the notes.toml pointer |
 

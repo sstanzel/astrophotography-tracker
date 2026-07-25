@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-ingest.py — populate the astrophotography tracker SQLite database.
+scan.py — populate the astrophotography tracker SQLite database.
+(Formerly ingest.py.)
 
 Walks every configured capture library, parses every session folder and
 FITS filename, walks the shared calibration library, and upserts everything into
@@ -11,7 +12,7 @@ stays stable; a session's frames are deleted and re-inserted on each run so the
 counts always reflect what's on disk right now.
 
 Usage:
-    python3 ingest.py [--db PATH] [--schema PATH] [--xlsx PATH] [--quiet]
+    python3 internal/scan.py [--db PATH] [--schema PATH] [--xlsx PATH] [--quiet]
 
 Defaults assume the script lives in  _organization/tracker/  and
 writes the database next to it. Run with no arguments after a capture night to
@@ -59,6 +60,30 @@ from fits_parser import parse as parse_fits, frame_kind, safe, is_non_science  #
 SESSION_RE = re.compile(
     r"^(?P<target>[A-Za-z0-9_+\-]+)\s+(?P<scope>\S+)\s+(?P<sensor>\S+)\s+(?P<date>\d{4}-\d{2}-\d{2})$"
 )
+
+# Adjacent-field second-rig suffix — same literal as preflight.ADJACENT_SUFFIX
+# and intake_scan.ADJACENT_SUFFIX (kept in each module to avoid import cycles).
+ADJACENT_SUFFIX = "_adjacent"
+
+
+def target_base(token):
+    """A target token reduced to a comparison KEY (not a display form).
+
+    Strips the adjacent-field suffix, then all separators (spaces,
+    underscores, hyphens) and case — capture-software naming habits vary
+    across years ('M31', 'M 31', 'M_31'; 'SH 2- 108', 'SH2-108', 'SH2_108')
+    and those are the same target, not a mismatch worth flagging.
+
+    Args:
+        token: a session-name or frame-filename target token.
+
+    Returns:
+        The canonical comparison key, e.g. 'm31', 'sh2108', 'm12'.
+    """
+    t = token.replace(" ", "_")
+    if t.lower().endswith(ADJACENT_SUFFIX):
+        t = t[: -len(ADJACENT_SUFFIX)]
+    return re.sub(r"[ _\-]", "", t).lower()
 CATALOG_RE = re.compile(r"^(?P<cat>M|NGC|NCG|IC|C|SH2|LDN|HR)\s+(?P<rest>.+)$")
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
@@ -220,6 +245,8 @@ def read_notes_toml(session_path, session_name):
         moon_age_days=None,
         edited=False,
         culled=False,
+        target_mismatch_ok=False,
+        integration_method=None,
         flats_with=None,
         bias_set=None,
         published=[],
@@ -234,7 +261,7 @@ def read_notes_toml(session_path, session_name):
         txt = open(p, encoding="utf-8").read()
     except OSError:
         return out
-    for flag in ("edited", "culled"):
+    for flag in ("edited", "culled", "target_mismatch_ok"):
         fm = re.search(r"^\s*" + flag + r"\s*=\s*(true|false)", txt, re.M | re.I)
         out[flag] = bool(fm) and fm.group(1).lower() == "true"
     out["published"] = parse_toml_tables(txt, "published")
@@ -248,6 +275,11 @@ def read_notes_toml(session_path, session_name):
     m = re.search(r"^moon_illumination\s*=\s*([0-9.]+)", txt, re.M)
     if m:
         out["moon_illumination"] = float(m.group(1))
+    # Tracker-owned stamp (populate_notes) — the durable Method record that
+    # survives sweep.py clearing the working folders and full DB rebuilds.
+    m = re.search(r'^\s*integration_method\s*=\s*"([^"]+)"', txt, re.M)
+    if m:
+        out["integration_method"] = m.group(1)
     m = re.search(r"^moon_age_days\s*=\s*([0-9.]+)", txt, re.M)
     if m:
         out["moon_age_days"] = float(m.group(1))
@@ -1287,6 +1319,7 @@ def ingest_library(con, library_id, root, obs, locations, log):
                                  WHERE target_id=? AND scope=? AND sensor=? AND session_date=?""",
                 (tp["target_id"], scope, sensor, sdate),
             ).fetchone()[0]
+            obs["seen_session_ids"].add(sid)
             n_sessions += 1
 
             # Re-ingest frames: delete then re-insert so counts stay exact.
@@ -1296,6 +1329,7 @@ def ingest_library(con, library_id, root, obs, locations, log):
             integration_s = 0.0
             unparsed = 0  # FITS-extension files whose name did not parse
             header_src = None  # first kept light .fit/.fits — sampled for headers
+            light_targets = {}  # frame target token -> count (kept + rejected)
             for abs_path, is_rej, m in walk_fits(spath):
                 if m is None:
                     # Count only raw-capture files that failed to parse — not
@@ -1308,6 +1342,11 @@ def ingest_library(con, library_id, root, obs, locations, log):
                     continue
                 kind = frame_kind(m)  # light/flat/dark/bias/darkflat
                 ftype = "dark_flat" if kind == "darkflat" else kind
+                # ASIAir and NINA both NAME dark-flats "Dark_*"/"DARK_*" — the
+                # placement convention (the session's "Flat …/Dark Flat/"
+                # folder) is what actually identifies them.
+                if ftype == "dark" and f"{os.sep}Dark Flat{os.sep}" in abs_path:
+                    ftype = "dark_flat"
                 unit = (safe(m, "unit", "s") or "s").lower()
                 exp_value = float(m.group("exp"))
                 exp_s = exp_value if unit == "s" else exp_value / 1000.0
@@ -1381,6 +1420,9 @@ def ingest_library(con, library_id, root, obs, locations, log):
                 )
                 n_frames += 1
                 if ftype == "light":
+                    ft = safe(m, "target")
+                    if ft:
+                        light_targets[ft] = light_targets.get(ft, 0) + 1
                     if is_rej:
                         rejected += 1
                     else:
@@ -1400,6 +1442,19 @@ def ingest_library(con, library_id, root, obs, locations, log):
                 else dict(site_lat=None, site_lon=None, instrument=None, telescope=None)
             )
             notes = read_notes_toml(spath, sname)
+
+            # Sessions are named for the target the frames carry (decided
+            # 2026-07-23, the NGC 3718/3729 case) — flag a folder token that
+            # disagrees with what this session's lights actually name. A
+            # deliberate difference (device-catalog star names, folded catalog
+            # aliases) is acknowledged once with `target_mismatch_ok = true`
+            # in the session's notes.toml.
+            if light_targets and not tp["is_other"] and not notes["target_mismatch_ok"]:
+                modal = max(light_targets, key=light_targets.get)
+                if target_base(modal) != target_base(sm.group("target")):
+                    obs["target_mismatch"].append(
+                        (sid, rel_session, sm.group("target"), modal, light_targets[modal])
+                    )
             # A session with no FITS frames may still be a DSLR session whose
             # raws are CR3/NEF/... — count those so it is not flagged empty.
             fits_total = sum(counts.values()) + rejected
@@ -1436,7 +1491,7 @@ def ingest_library(con, library_id, root, obs, locations, log):
                   bias_note_ref=?,
                   integration_method = CASE
                       WHEN ? IN ('PixInsight','PI Magic') THEN ?
-                      ELSE COALESCE(integration_method, ?) END,
+                      ELSE COALESCE(integration_method, ?, ?) END,
                   updated_at=CURRENT_TIMESTAMP
                 WHERE session_id=?
             """,
@@ -1474,6 +1529,7 @@ def ingest_library(con, library_id, root, obs, locations, log):
                     method,
                     method,
                     method,
+                    notes["integration_method"],
                     sid,
                 ),
             )
@@ -1907,6 +1963,7 @@ def ingest_integrations(con, library_id, root, obs, log):
 
             sessions_available = sum(1 for s in member_rows.values() if s in avail_set)
             method = detect_method(ipath)  # PixInsight|PI Magic|other|None
+            obs["seen_integration_paths"].add(rel)
             cur.execute(
                 """
                 INSERT INTO integrations(target_id, library_id, kind, folder_name,
@@ -2189,6 +2246,86 @@ def validate(con, locations, obs, log):
             "naming grammar — it was not ingested as a session.",
         )
 
+    # Rows whose folders vanished. Only decidable when the row's OWN library
+    # was walked this pass and NO walked library re-claimed it (the session
+    # natural key is library-agnostic, so cross-library moves re-point rows
+    # silently). Never auto-deleted: this state cannot distinguish "deleted
+    # on purpose" from "moved to a configured-but-offline library" — it
+    # self-heals when that library is next mounted; a real deletion is
+    # acknowledged with forget.py.
+    scanned = obs.get("scanned_library_ids", [])
+    seen_sids = obs.get("seen_session_ids", set())
+    if scanned:
+        marks = ",".join("?" * len(scanned))
+        for sid, fp, kept, rej, scope, sensor, sdate in cur.execute(
+            f"SELECT session_id, folder_path, lights_kept, lights_rejected,"
+            f"       scope, sensor, session_date"
+            f"  FROM sessions WHERE library_id IN ({marks})",
+            scanned,
+        ).fetchall():
+            if sid in seen_sids:
+                continue
+            sname = os.path.basename(fp)
+            successor = q.execute(
+                "SELECT folder_path FROM sessions WHERE scope=? AND sensor=?"
+                "  AND session_date=? AND session_id!=? AND lights_kept+lights_rejected=?",
+                (scope, sensor, sdate, sid, (kept or 0) + (rej or 0)),
+            ).fetchone()
+            hint = (
+                f" A same-rig/night/frame-count session exists at "
+                f"'{successor[0]}' — if this was a rename or re-target, that is "
+                f"the successor."
+                if successor
+                else ""
+            )
+            add(
+                "warning",
+                "SESSION_MISSING",
+                "session",
+                sid,
+                fp,
+                f"Folder no longer exists and no scanned library claims this "
+                f"session ({(kept or 0)} kept / {(rej or 0)} rejected lights "
+                f"still counted in totals).{hint} If it moved to an offline "
+                f"library, this clears when that library is next scanned. If "
+                f"it was deleted on purpose: python3 forget.py \"{sname}\"",
+            )
+        seen_paths = obs.get("seen_integration_paths", set())
+        for ipath, iname in cur.execute(
+            f"SELECT folder_path, folder_name FROM integrations "
+            f"WHERE library_id IN ({marks})",
+            scanned,
+        ).fetchall():
+            if ipath in seen_paths:
+                continue
+            add(
+                "warning",
+                "INTEGRATION_MISSING",
+                "integration",
+                None,
+                ipath,
+                f"Integration folder no longer exists in any scanned library. "
+                f"If it moved or was renamed, a new row was created for the new "
+                f"path — remove this one with: python3 forget.py "
+                f'--integration "{iname}"',
+            )
+
+    # Session folder token disagrees with the target its light frames name
+    # (adjacent-aware; collected during the walk — frame tokens are not
+    # stored in the DB). Sessions are named for the target the frames carry.
+    for sid, rel, folder_tok, frame_tok, n in obs.get("target_mismatch", []):
+        add(
+            "warning",
+            "TARGET_MISMATCH",
+            "session",
+            sid,
+            rel,
+            f"{n} light frame(s) name target '{frame_tok}' but the session "
+            f"folder says '{folder_tok}' — sessions are named for the target "
+            f"the frames carry; rename the session folder (and its notes/"
+            f"project/Results names) to match.",
+        )
+
     # -------------------------------------------------------------- Tier 2 --
     # FITS-header cross-checks (one sampled light header per session).
     # Registry names that legitimately differ from INSTRUME beyond vendor
@@ -2381,8 +2518,9 @@ def validate(con, locations, obs, log):
 # ==========================================================================
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
+    tracker_root = os.path.dirname(here)  # tracker.db lives at the tracker root
     ap = argparse.ArgumentParser(description="Populate the astrophotography tracker DB.")
-    ap.add_argument("--db", default=os.path.join(here, "tracker.db"))
+    ap.add_argument("--db", default=os.path.join(tracker_root, "tracker.db"))
     ap.add_argument("--schema", default=os.path.join(here, "schema.sql"))
     ap.add_argument("--xlsx", default=None, help="path to the legacy tracker xlsx")
     ap.add_argument(
@@ -2438,10 +2576,18 @@ def main():
     # Structural observations the walk collects for the validate() pass.
     obs = {
         "unparsed_sessions": [],
+        "target_mismatch": [],
         "cal_empty": [],
         "integration_no_manifest": [],
         "integration_missing_member": [],
         "integration_kind_mismatch": [],
+        # Row-lifecycle bookkeeping: which rows this pass actually saw, and
+        # which libraries it actually walked. A row unseen anywhere whose OWN
+        # library was walked is missing (finding, never auto-deleted — it may
+        # have moved to a configured-but-offline library; see forget.py).
+        "seen_session_ids": set(),
+        "seen_integration_paths": set(),
+        "scanned_library_ids": [],
     }
 
     for lib in libraries:
@@ -2450,6 +2596,7 @@ def main():
             log(f"Library '{lib['id']}': not mounted — skipped ({root})")
             continue
         log(f"Library '{lib['id']}'  ({root})")
+        obs["scanned_library_ids"].append(lib["id"])
         ingest_library(con, lib["id"], root, obs, locations, log)
         ingest_calibration(con, lib["id"], root, obs, log)
         ingest_integrations(con, lib["id"], root, obs, log)

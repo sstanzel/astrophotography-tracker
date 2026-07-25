@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-scrub.py — deep Data Health scrub for the occasional "spring cleaning" pass.
+audit.py — deep Data Health audit for the occasional "spring cleaning" pass.
+(Formerly scrub.py.)
 
-Where ingest.py's validate() checks *structure* every run (naming, dates,
-registry membership, manifests), this scrub audits *consistency* — the
+Where scan.py's validate() checks *structure* every run (naming, dates,
+registry membership, manifests), this audit checks *consistency* — the
 anomalies that hide inside otherwise well-formed sessions: mixed capture
 settings, double-counted frames, cooler failures, cross-library duplicates.
 Run it after a big filing pass, before a reorganization, or whenever the
@@ -11,18 +12,19 @@ library deserves a full physical. Every check is cataloged in CHECKS.md.
 
 Read-only: reads tracker.db (plus one folder-name pass over the mounted
 library roots recorded in the DB). Never writes the database, never touches
-the libraries. Run ingest.py first so the DB reflects the current disk.
+the libraries. Run refresh.py first so the DB reflects the current disk.
 
 Usage:
-    python3 scrub.py              # summary + every finding
-    python3 scrub.py --summary    # check-by-check counts only
-    python3 scrub.py --db PATH    # a tracker.db somewhere else
-    python3 scrub.py --no-fs      # skip the filesystem pass (DB checks only)
+    python3 audit.py              # summary + every finding
+    python3 audit.py --summary    # check-by-check counts only
+    python3 audit.py --db PATH    # a tracker.db somewhere else
+    python3 audit.py --no-fs      # skip the filesystem pass (DB checks only)
 
 Exit code: 1 if any error-severity finding, else 0.
 """
 
 import argparse
+import datetime
 import os
 import re
 import sqlite3
@@ -329,6 +331,67 @@ def check_all_rejected(cur: sqlite3.Cursor) -> list[Finding]:
     ]
 
 
+# The night-of convention: every frame captured between local noon on day D
+# and local noon on D+1 belongs to the session dated D — including a night
+# whose first light lands after midnight. Matches intake_scan.civil_night().
+# Frame stamps are device-local in both stamp families (ASIAir and NINA), so
+# no timezone conversion applies here.
+CIVIL_NOON_HOUR = 12
+
+
+def _light_civil_night(captured_at: str) -> datetime.date | None:
+    """The civil night one light frame belongs to, or None on a bad stamp."""
+    try:
+        ts = datetime.datetime.fromisoformat(captured_at)
+    except (TypeError, ValueError):
+        return None
+    if ts.hour < CIVIL_NOON_HOUR:
+        return ts.date() - datetime.timedelta(days=1)
+    return ts.date()
+
+
+def check_night_of_date(cur: sqlite3.Cursor) -> list[Finding]:
+    """Sessions dated by their morning instead of by night-of.
+
+    A session whose lights all start after midnight can end up hand-named
+    with the morning's date; intake (and its ±1-day dedupe probe) use the
+    night-of date, so each of these folders is a latent duplicate-import
+    trap. Flags any deep-sky session whose lights' modal civil night differs
+    from the folder date. Other-capture targets (daytime Moon/Sun, EAA) are
+    exempt — a morning capture before local noon is normal there, not a
+    misdated night.
+    """
+    nights: dict[str, dict] = {}  # folder_path -> {'date': str, 'counts': {night: n}}
+    for fp, sdate, captured in _rows(
+        cur,
+        """
+        SELECT s.folder_path, s.session_date, f.captured_at_utc
+        FROM frames f JOIN sessions s USING (session_id)
+        WHERE f.frame_type = 'light' AND NOT s.is_other_capture""",
+    ):
+        night = _light_civil_night(captured)
+        if night is None:
+            continue
+        entry = nights.setdefault(fp, {"date": sdate, "counts": {}})
+        entry["counts"][night] = entry["counts"].get(night, 0) + 1
+
+    findings: list[Finding] = []
+    for fp, entry in nights.items():
+        modal = max(entry["counts"], key=entry["counts"].get)
+        if modal.isoformat() != entry["date"]:
+            findings.append(
+                (
+                    "warning",
+                    "NIGHT_OF_DATE",
+                    fp,
+                    f"Folder is dated {entry['date']} but its lights belong to civil "
+                    f"night {modal} — the night-of convention names it {modal}; "
+                    f"intake would plan this night as {modal} and could re-import it.",
+                )
+            )
+    return findings
+
+
 def check_high_reject_rate(cur: sqlite3.Cursor) -> list[Finding]:
     """Sessions that lost at least half their lights to culling."""
     return [
@@ -486,6 +549,7 @@ DB_CHECKS = [
     check_temp_runaway,
     check_rotation_drift,
     check_all_rejected,
+    check_night_of_date,
     check_nested_cal_sets,
     check_flats_host_empty,
     check_mixed_exposure,
@@ -503,7 +567,7 @@ def fmt_exps(vals: str) -> str:
 
 
 def run_checks(con: sqlite3.Connection, include_fs: bool) -> list[Finding]:
-    """Run every scrub check and return the combined findings.
+    """Run every audit check and return the combined findings.
 
     Args:
         con: Open connection to tracker.db.
@@ -523,14 +587,14 @@ def run_checks(con: sqlite3.Connection, include_fs: bool) -> list[Finding]:
 
 
 def print_report(findings: list[Finding], summary_only: bool) -> None:
-    """Print the scrub report: summary counts, then per-check detail."""
+    """Print the audit report: summary counts, then per-check detail."""
     by = {"error": 0, "warning": 0, "info": 0}
     per_check: dict[str, int] = {}
     for sev, code, _, _ in findings:
         by[sev] += 1
         per_check[code] = per_check.get(code, 0) + 1
 
-    print("Data Health scrub")
+    print("Data Health audit")
     print(f"    {by['error']} errors, {by['warning']} warnings, {by['info']} info\n")
     if not findings:
         print("Clean bill of health — no findings.")
@@ -558,7 +622,7 @@ def print_report(findings: list[Finding], summary_only: bool) -> None:
 
 def main() -> None:
     here = os.path.dirname(os.path.abspath(__file__))
-    ap = argparse.ArgumentParser(description="Deep Data Health scrub over an existing tracker.db.")
+    ap = argparse.ArgumentParser(description="Deep Data Health audit over an existing tracker.db.")
     ap.add_argument("--db", default=os.path.join(here, "tracker.db"))
     ap.add_argument("--summary", action="store_true", help="check-by-check counts only")
     ap.add_argument(
@@ -567,7 +631,7 @@ def main() -> None:
     args = ap.parse_args()
 
     if not os.path.exists(args.db):
-        sys.exit(f"Database not found: {args.db}\nRun ingest.py first to build it.")
+        sys.exit(f"Database not found: {args.db}\nRun refresh.py first to build it.")
     con = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     findings = run_checks(con, include_fs=not args.no_fs)
     con.close()

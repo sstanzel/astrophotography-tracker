@@ -11,6 +11,12 @@ The paper explains *why*; this is *how*. Two rules carry everything:
 Run everything from this folder (`_organization/tracker/`) with every capture-library
 volume named in `config.toml` mounted.
 
+**Layout:** the tracker root holds only the commands you run (plus `config.toml` and
+the generated outputs). `internal/` is the machinery — modules the commands import and
+the scripts `refresh.py` chains (scan, the two exports, populate_notes, validate);
+you never run those by hand in normal use. `docs/` is reference reading: STYLE.md,
+BACKLOG.md, CHECKS.md, queries.sql, and the paper PDF.
+
 ---
 
 ## Fresh start (bare git clone — new user or new machine)
@@ -50,20 +56,128 @@ freshness rules in `../calibration_thresholds.toml`.
 `integration.toml` manifest template — single copies, git-tracked; the
 populated files they become live out in the libraries.
 
+## Importing a capture night (intake)
+
+> First time, or back after a month away? Read **`docs/IMPORTING.md`** — the
+> narrative manual for the whole import pipeline (the data-flow picture, the
+> 4-command routine, and why intake and preflight are separate scripts). This
+> section is the terse reference.
+
+CCC clones each capture device into the import area; `intake.py` turns those
+device dumps into correctly-named staged session folders. The import area is
+**never modified** — intake only reads it; the only writes are verified copies
+into staging plus ledger rows. Everything device-specific ([[source]] roots,
+[[rig]] camera→Scope+Sensor mappings with date-ranged swap overrides,
+[[ignore]] never-imports) lives in `_organization/intake.toml` (template:
+`templates/intake.example.toml`) — none of it in code.
+
+```bash
+python3 intake.py                     # THE PLAN (read-only): sessions to create, per-folder
+                                      #   file counts + sizes, rig resolutions, dedupe against
+                                      #   every mounted library, projected preflight verdicts,
+                                      #   quarantine/unmapped/attention, and a census equation
+                                      #   that accounts for every file (remainder must be 0)
+python3 intake.py --apply             # execute it: copy → hash-verify → atomic rename →
+                                      #   ledger row; stamps notes.toml + the .pxiproject
+                                      #   template; prints the REAL preflight verdict per session
+python3 intake.py --source air2600 --night 2026-07-08   # narrow to a source / night (--since too)
+python3 intake.py --census            # classification-only census of the sources
+python3 intake.py --audit             # every ledgered copy still exists, sizes match (fast)
+python3 intake.py --audit --deep      # ...and re-hash everything against stored digests (slow)
+python3 intake.py --reimport          # re-offer copies that vanished (deleted staging by hand)
+python3 intake.py --show-config       # parsed sources, rig table, resolved paths
+```
+
+When equipment changes (camera moves to another scope, a rig's `adjacent`
+role ends): **close out, don't edit** — add `to = <last CIVIL night in the
+old configuration>` (the session-date convention: pre-noon frames belong to
+the previous evening's date) to the existing [[rig]] entry, then add a new
+open-ended entry for the new reality. Historical nights keep resolving correctly
+forever. The plan names the rule behind every session (`open-ended rule` /
+`dated rule … → date`), so review catches a wrong bound before any copy.
+
+**The ledger and staging are one unit.** A ledger row means "a verified copy
+of this file exists" — in staging, or in the library once preflight files it.
+Rename, move, or delete staged sessions by hand and the next run **holds**
+every affected file (one attention line per session, never re-copying behind
+your back — it can't tell "moved on purpose" from "volume corrupted"). Three
+ways out, by intent:
+
+```bash
+# "I moved it — put it back":   rename/move the folder back; next run skips clean
+# "old copies are my backup":   python3 intake.py --apply --reimport   # stage fresh copies
+# "virgin test run" (TEST rig only): delete BOTH halves of the scratch state
+#   rm -rf <staging folder>  &&  rm _organization/dev/intake_test_ledger.db
+```
+
+The production ledger (`_organization/intake_ledger.db`) is never deleted —
+it IS the import history. Size is a non-issue at any horizon (one small row
+per imported file; years ≈ tens of MB). The thing that ages is the per-run
+reconciliation walk (a stat per ledger row); if plan runs ever feel slow
+(~100k+ rows), that's the cue to add row archiving — noted in BACKLOG.md.
+
+Safety model: a file is offered until a verified copy of it exists (ledger row
+⇔ hash-verified copy); collisions are never overwritten (`held` + attention);
+an interrupted run self-heals (`.part` leftovers cleaned, unledgered files
+simply re-offer); sessions already in a library are never re-copied (with a
+frame-timestamp cross-check); a same-target+night session under a different
+name raises a would-duplicate warning instead of copying. Autorun/PHD2 logs
+copy to the night's LAST session (`log/`) — one home per night, even when
+guiding spanned targets. Long darks/bias are reported as calibration sets, not
+staged. The ledger (`_organization/intake_ledger.db`) is durable primary state
+— unlike tracker.db, never delete it casually.
+
+**Night-of dating + the ±1-day dedupe probe.** Session dates follow the
+night-of convention: every frame captured between local noon on day D and
+local noon on D+1 belongs to the session dated D — a night whose only lights
+start after midnight still gets the evening's date. Filename stamps (ASIAir
+and NINA alike) are device-local, so no timezone math is involved; the
+`[intake] timezone` key only dates mtime-based frames (the `dslr` card-dump
+layout). Historical hand-filed sessions sometimes carry the morning's date
+instead (`audit.py`'s `NIGHT_OF_DATE` warning lists them); the dedupe probe
+therefore also checks the same rig's session name one day either side and
+compares frame timestamps — a full match classifies as already-in-library
+(with an attention line naming the library's date), a partial overlap holds
+the whole session for review, and a disjoint adjacent-night session of the
+same target (a normal multi-night campaign) passes untouched.
+
+**Canon R5 / card-dump sources (`layout = "dslr"`).** For raw card dumps
+(CR3/NEF/…, nothing parseable in the filenames): the night comes from each
+file's mtime through `[intake] timezone`, the meaning from the dump folder's
+name — calibration/dark/bias/flat-token folders are reported like other
+calibration (not staged); any other folder name is the target name and stages
+as a normal session (`M_31 Redcat51 CanonR5 2026-07-13`). Map the rig with
+`camera = "*"` (raw names carry no camera token). An R5 shot *through the
+ASIAir* needs none of this — those FITS files use the asiair-dslr grammar and
+flow through an `asiair` source. Traveling? Set `timezone` to the trip's zone
+for that import run and set it back after; the date is baked into folder
+names at `--apply`, so a wrong zone is fixable only by rename.
+
 ## After every capture night
 
 ```bash
-# ASIAir dumps land in "<working library>/_sessions to organize/",
-# one folder per session, named:  Target_id Scope Sensor YYYY-MM-DD
+python3 intake.py                     # review the plan (see above)
+python3 intake.py --apply             # stage the new sessions
 python3 preflight.py                  # validate the staged sessions (report only)
 python3 preflight.py --apply          # file the passing ones into the library
                                       #   --force also files WARNs; FAILs never move
-python3 refresh.py --notes            # rescan -> DB -> dashboard + xlsx -> mirror
-                                      #   --notes back-fills moon/weather in notes.toml
+python3 refresh.py                    # rescan -> DB -> dashboard + xlsx -> mirror
+                                      #   (includes the moon/weather notes backfill;
+                                      #   --no-notes skips it)
 ```
 
-`refresh.py --no-ingest` re-renders without rescanning (e.g. after editing a
-manifest); `--no-mirror` skips copying the outputs to the `[mirror]` folder.
+Preflight's report links back to intake: every staged session shows a `from`
+line naming the intake run(s) that copied it (file count + last-copy date from
+the production ledger) or `not in the intake ledger — hand-dropped or
+pre-intake`; and when `_organization/intake.toml` stages somewhere OTHER than
+the folder preflight is scanning, the header warns and counts the sessions
+waiting there. The link reads the production intake setup only
+(`_organization/intake.toml` + its ledger) — dev/test configs staging to
+scratch are invisible to it — and it degrades silently when neither exists.
+
+`refresh.py --no-scan` re-renders without rescanning (e.g. after editing a
+manifest) — the offline mode, so it skips the notes backfill too (`--notes`
+forces it); `--no-mirror` skips copying the outputs to the `[mirror]` folder.
 
 ## What should I work on?
 
@@ -102,17 +216,17 @@ every existing session's notes.toml was backfilled 2026-07-11.
 
 ```bash
 # Once per target+rig: scaffold a living multi-session integration
-python3 new_integration.py --target "M 81 Bodes Galaxy" \
+python3 integration.py new --target "M 81 Bodes Galaxy" \
     --rig "RASA8 ASI2600MCAir" --span all --goal 50 --apply
 #   --span '2026' | '2024-2026' | 'all'; omit --rig for a composite across rigs
 #   --built: retroactive scaffold — the master already exists and contains exactly
-#            today's matches; records them in [built] so mark_integrated.py isn't
+#            today's matches; records them in [built] so the mark step isn't
 #            needed. Never pass it before stacking.
 
 # ...stack in WBPP / PI Magic Studio...
 
 # After each stack: record what actually went into the master
-python3 mark_integrated.py "<integration folder>" --apply     # --clear to reset
+python3 integration.py mark "<integration folder>" --apply     # --clear to reset
 
 python3 refresh.py                    # dashboard now shows built/available/stale
 ```
@@ -126,12 +240,12 @@ from which working folder was used.
 `worklist.py masters` lists the library sets with raws but no master. Point
 WBPP at a set folder and stack it — WBPP drops its output *inside* the set as
 `master/master….xisf` + a `logs/` folder, which is not where masters live
-(the convention is master-next-to-raws; ingest would see those subfolders as
+(the convention is master-next-to-raws; the scan would see those subfolders as
 phantom sets). After any WBPP run(s):
 
 ```bash
-python3 file_masters.py               # preview what would be filed
-python3 file_masters.py --apply       # file + rename the masters, sweep WBPP scratch
+python3 catalog.py               # preview what would be filed
+python3 catalog.py --apply       # file + rename the masters, sweep WBPP scratch
 python3 refresh.py                    # tracker picks up the new masters
 ```
 
@@ -146,22 +260,54 @@ their newest frame):
 then deletes the emptied `master/` and the `logs/` folders (WBPP scratch —
 recreatable by re-running the stack). Safe to re-run any time; it also
 renames a WBPP-named master sitting loose in a set folder. Batch-friendly:
-stack as many sets as you like, then one `file_masters.py --apply` files
+stack as many sets as you like, then one `catalog.py --apply` files
 them all.
+
+## Moving sessions between libraries / removing a session's record
+
+Sessions are keyed by (target, rig, night) — the LIBRARY is not part of the
+identity — so **moving a session folder between tracked libraries never breaks
+anything**: the next scan that sees the destination re-points the same row.
+
+```bash
+# Year-end pull to a new archive drive:
+#   1. add the new drive as a [[library]] block in config.toml (role="archive")
+#   2. move the session folders onto it (Finder is fine — whole folders)
+#   3. mount it once and:
+python3 refresh.py                    # rows re-point to the new library
+#   4. park the drive offline — its rows persist untouched (unmounted
+#      libraries are always skipped; normal when traveling with one library)
+```
+
+A session folder that disappears from every scanned library raises a
+`SESSION_MISSING` warning on the Data Health panel — never an automatic
+deletion, because the scan can't tell "deleted on purpose" from "moved to an
+offline library" (the warning self-clears when that library is next scanned).
+For a deliberate deletion, YOU remove the record:
+
+```bash
+python3 forget.py "SH2_233 Redcat51 ASI585MCPro 2025-12-31"           # preview
+python3 forget.py "SH2_233 Redcat51 ASI585MCPro 2025-12-31" --apply   # remove record
+python3 forget.py --integration "<integration folder>" --apply        # same for integrations
+```
+
+forget refuses if the folder still exists in any mounted library, and warns
+about libraries it couldn't check. Every removal is logged to
+`_organization/dev/actions.log`.
 
 ## Reclaiming space (safe by construction)
 
 ```bash
-python3 promote_masters.py --apply    # copy keepers (master + .psd) into Results/
-python3 clean_processing.py --apply   # then empty PI Process/ + PI Magic/ scratch
-#   clean refuses any folder whose keeper isn't in Results yet;
+python3 promote.py --apply           # copy keepers (master + .psd) into Results/
+python3 sweep.py --apply             # then empty PI Process/ + PI Magic/ scratch
+#   sweep refuses any folder whose keeper isn't in Results yet;
 #   or use --promote to copy-then-clean in one pass
 ```
 
 ## The action log (what did an --apply actually do?)
 
-Every mutating script — `file_masters.py`, `promote_masters.py`,
-`clean_processing.py`, `preflight.py` — appends what its `--apply` run did
+Every mutating script — `intake.py`, `preflight.py`, `catalog.py`,
+`promote.py`, `sweep.py` — appends what its `--apply` run did
 (one line per move / rename / copy / delete, with full paths) to
 
     _organization/dev/actions.log
@@ -182,7 +328,7 @@ empty file named like the destination (the 2026-07-12 incident).
 
 Flats are per-session — always in a session folder, never in a library. The
 Sessions table (dashboard + xlsx) has a **Flats** column, recomputed every
-ingest: `here` (flat frames in the session folder — the convention), `with M_44`
+scan: `here` (flat frames in the session folder — the convention), `with M_44`
 (a shared-flat night; the sibling session named in the cell holds the set — the
 xlsx "Flats Location" column has the full folder name), `nearest M_44 (5d prior)`
 (no flats shot for this session; the closest same-rig set strictly *before* the
@@ -214,32 +360,35 @@ renames of the detection logic.
 
 Both resolved matches are also stamped into each session's `notes.toml` as
 `[calibration] flats_match` / `bias_match` by `populate_notes.py` (usually via
-`refresh.py --notes`). Those two keys are tracker-owned: refreshed on every run
-from the last ingest's DB, and inserted when a file predates them. The
+a normal `refresh.py`). Those two keys are tracker-owned: refreshed on every run
+from the last scan's DB, and inserted when a file predates them. The
 `flats`/`bias` pointers are yours; the `*_match` lines are the tracker's answer
 — don't hand-edit them.
 
 (The one-time `file_flats.py` pass — run 2026-07-12 — moved the legacy
 `_Flat older/` flat library into the session folders and stamped the pointers;
-the script was retired afterwards and lives in git history.)
+the script was retired afterwards and lives in git history. Likewise the
+one-time `fix_rotfirst_names.py` pass — run 2026-07-15 — renamed the 5,294
+rot-first frames of the Dec 2025 – Mar 2026 ASIAir epoch to the
+timestamp-first grammar so Blink sorts chronologically.)
 
-## Spring cleaning (the deep Data Health scrub)
+## Spring cleaning (the deep Data Health audit)
 
 ```bash
-python3 scrub.py                      # summary + every finding
-python3 scrub.py --summary            # check-by-check counts only
-python3 scrub.py --no-fs              # skip the cross-library disk pass
+python3 audit.py                      # summary + every finding
+python3 audit.py --summary            # check-by-check counts only
+python3 audit.py --no-fs              # skip the cross-library disk pass
 ```
 
-`ingest.py`'s built-in validation runs every refresh and checks *structure*
-(naming, dates, registry, manifests). `scrub.py` is the occasional physical:
+`internal/scan.py`'s built-in validation runs every refresh and checks *structure*
+(naming, dates, registry, manifests). `audit.py` is the occasional physical:
 *consistency* anomalies inside well-formed sessions — mixed gain/exposure/
 binning, double-counted or scratch-folder frames, cooler runaway, total-loss
 nights, nested calibration sets, sessions duplicated across libraries.
 Read-only (never writes the DB or touches the libraries); run after a big
-filing pass, on the initial ingest of a new library, or a couple of times a
+filing pass, on the initial scan of a new library, or a couple of times a
 season. Every check — both surfaces — is cataloged with severities and
-remedies in **CHECKS.md**. Exit code 1 when any error-severity finding exists.
+remedies in **docs/CHECKS.md**. Exit code 1 when any error-severity finding exists.
 
 ## Recording publishes & prints
 
@@ -262,22 +411,30 @@ date  = "2026-05-12"
 
 ## Script reference
 
+Commands at the tracker root — the ones you run:
+
 | Script | What it does | Key flags |
 |---|---|---|
-| `refresh.py` | The one command: ingest → dashboard + xlsx → mirror | `--no-ingest`, `--no-mirror`, `--notes` |
+| `refresh.py` | The one command: scan → dashboard + xlsx → mirror | `--no-scan`, `--no-mirror`, `--notes` |
+| `intake.py` | Plan-first importer: device dumps → staged session folders (the step before preflight) | `--apply`, `--show-config`, `--reimport` |
 | `preflight.py` | Validate staged sessions; file the passing ones | `--apply`, `--force`, `--staging`, `--library` |
 | `worklist.py` | Print the Work Queue | `summary` (default) \| `capture coverage masters cull integrate restack edit all` |
-| `new_integration.py` | Scaffold a living multi-session integration | `--target`, `--rig`, `--span`, `--goal`, `--built`, `--apply` |
-| `mark_integrated.py` | Record sessions stacked into a master | `<dir>`, `--apply`, `--clear` |
-| `file_masters.py` | File WBPP-built Bias/Dark masters next to their raws (rename to convention, sweep `master/`+`logs/`) | `--apply` |
-| `promote_masters.py` | Copy keepers into `Results/` | `--apply`, `--only` |
-| `clean_processing.py` | Empty PI scratch folders (keeper-safe) | `--apply`, `--only`, `--promote` |
-| `populate_notes.py` | Back-fill moon/weather + stamp flats/bias matches into notes.toml (usually via `refresh --notes`) | `--dry-run`, `--no-weather`, `--only`, `--db` |
-| `ingest.py` | Scan → parse → SQLite only (no exports/mirror) | `--config`, `--no-validate`, `--quiet` |
-| `export_html.py` / `export_xlsx.py` | Regenerate one output from the DB | `--db`, `--out` |
-| `validate.py` | Re-run the validation pass against the existing DB | `--db` |
-| `scrub.py` | Deep Data Health scrub (consistency anomalies; see CHECKS.md) | `--summary`, `--no-fs`, `--db` |
+| `integration.py` | Living multi-session integrations: `new` scaffolds, `mark` records what you stacked | `new --target/--rig/--span/--goal/--built/--apply` · `mark <dir> --apply/--clear` |
+| `catalog.py` | File WBPP-built Bias/Dark masters next to their raws (rename to convention, sweep `master/`+`logs/`) | `--apply` |
+| `promote.py` | Copy keepers into `Results/` | `--apply`, `--only` |
+| `sweep.py` | Empty PI scratch folders (keeper-safe) | `--apply`, `--only`, `--promote` |
+| `audit.py` | Deep Data Health audit (consistency anomalies; see docs/CHECKS.md) | `--summary`, `--no-fs`, `--db` |
+| `bootstrap.py` | Fresh start: stamp out the `_organization/` skeleton | `--dry-run` |
 
-The four mutating scripts (`preflight`, `file_masters`, `promote_masters`,
-`clean_processing`) log every `--apply` action to `_organization/dev/actions.log`
+Machinery in `internal/` — chained by refresh or imported; run directly only when debugging:
+
+| Script | What it does | Key flags |
+|---|---|---|
+| `internal/scan.py` | Scan → parse → SQLite only (no exports/mirror) | `--config`, `--no-validate`, `--quiet` |
+| `internal/export_html.py` / `internal/export_xlsx.py` | Regenerate one output from the DB | `--db`, `--out` |
+| `internal/populate_notes.py` | Back-fill moon/weather + stamp flats/bias matches into notes.toml (runs on every normal `refresh.py`) | `--dry-run`, `--no-weather`, `--only`, `--db` |
+| `internal/validate.py` | Re-run the validation pass against the existing DB | `--db` |
+
+The five mutating scripts (`intake`, `preflight`, `catalog`, `promote`,
+`sweep`) log every `--apply` action to `_organization/dev/actions.log`
 (see "The action log" above).
