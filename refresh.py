@@ -1,20 +1,6 @@
 #!/usr/bin/env python3
 """
-refresh.py - one command to update the tracker end to end.
-
-Runs, in order: internal/populate_notes.py (back-fill sky/weather in session
-notes) -> internal/scan.py (rescan the libraries into tracker.db) ->
-export_html.py (dashboard) -> export_xlsx.py (workbook) -> copy both generated
-files to the offline mirror (the [mirror] path in config.toml, e.g. OneDrive).
-
-    python3 refresh.py                # full refresh (incl. the notes backfill)
-    python3 refresh.py --no-notes     # skip the sky/weather backfill
-    python3 refresh.py --no-scan      # only re-render + mirror (after editing a
-                                      #   manifest/notes; skips scan AND notes —
-                                      #   the offline mode; --notes forces them)
-    python3 refresh.py --no-mirror    # ingest + render, but don't copy to mirror
-
-Any step failing stops the run (so you never mirror a stale/half-built file).
+refresh.py — updated to run the CSV exporter by default (new export_csv.py)
 """
 
 from __future__ import annotations
@@ -86,6 +72,8 @@ def main() -> None:
         run_step("scan.py")
     run_step("export_html.py")
     run_step("export_xlsx.py")
+    # CSV export: new default step that writes sessions.csv, targets.csv, integrations.csv
+    run_step("export_csv.py")
 
     if args.no_mirror:
         print("\nMirror skipped (--no-mirror).")
