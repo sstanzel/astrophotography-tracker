@@ -7,8 +7,12 @@ lifetime?") without opening FITS headers. Migrated from Claude Cowork to Claude 
 
 ## What lives where
 
-- **This folder (`~/ClaudeCode/Astrophotography/`)** = the *code, registry, DB, and
-  outputs* — the whole management layer. It does **NOT** contain the image data.
+- **This folder (`~/Projects/Astrophotography/` — settled 2026-10-18; the root
+  `CLAUDE.md` one level above `_organization/` is the topic map for all AI tools and lists
+  the retired paths — `~/ClaudeCode/Astrophotography`, `~/projects/astrophotography`,
+  `~/Claude Cowork Projects/astrophotography` — none of which exist now)** = the *code,
+  registry, DB, and outputs* — the whole
+  management layer. It does **NOT** contain the image data.
   - `_organization/tracker/` — the Python pipeline + SQLite DB + generated outputs
     (see "The tracker" below). This is the **code home** — run the scripts from here.
   - `_organization/` (registry) — controlled vocabularies as *empty directories whose
@@ -37,9 +41,9 @@ lifetime?") without opening FITS headers. Migrated from Claude Cowork to Claude 
   - Lifetime archive: Peak on Massif NAS — `/Volumes/peak/Pictures/Astrophotography/Astrophotography Library/`
   - Both must be **mounted** for the scan (`refresh.py` / `internal/scan.py`) to see real frames.
 
-> The `_organization` tree here is byte-identical to the copy that still sits inside the
-> Stream library (being kept as a `_`-prefixed snapshot). The scan auto-skips any
-> top-level folder starting with `_` or `.`, so that snapshot is harmless in place.
+> There is no longer an `_organization` snapshot inside the Stream library (the
+> `_`-prefixed copy was gone by 2026-10-16). The scan still auto-skips any top-level
+> folder starting with `_` or `.`, so one could be re-created harmlessly if ever wanted.
 
 ## Core conventions (summary — paper §5 has the authority)
 
@@ -165,7 +169,7 @@ Key files in `_organization/tracker/`:
 - `internal/build_paper.js` — regenerates the spec docx (into `_organization/reports/`).
 - `tracker.db` — the populated database, at the tracker root. **Last full run: 2026-07-25.**
 
-**To run — one command:** `cd "~/ClaudeCode/Astrophotography/_organization/tracker"` with
+**To run — one command:** `cd "~/Projects/Astrophotography/_organization/tracker"` with
 Stream + Peak mounted, then `python3 refresh.py` — it chains `internal/scan.py` (rescan → DB) →
 `export_html.py` + `export_xlsx.py` (regenerate dashboard + xlsx) → copy both to the
 `[mirror]` folder in `config.toml` (OneDrive). Flags: `--no-scan` (only re-render, e.g.
@@ -464,7 +468,7 @@ the checkout is on `main`; the `intake` branch is deletable. (GitHub's merge but
 falsely reported the PR CONFLICTING — its server-side merge can't follow the
 flat→`internal/` renames; the merge was done locally, cleanly, and pushed.) Parallel-agent convention: each agent works
 in its own worktree on its own branch, PRs are the merge points, Steve merges. Additional change-management
-copies: the OneDrive outputs mirror + the `_`-prefixed `_organization` snapshot on Stream.
+copies: the OneDrive outputs mirror (the `_organization` snapshot on Stream no longer exists).
 
 ## Related
 

@@ -124,7 +124,8 @@ frame-timestamp cross-check); a same-target+night session under a different
 name raises a would-duplicate warning instead of copying. Autorun/PHD2 logs
 copy to the night's LAST session (`log/`) — one home per night, even when
 guiding spanned targets. Long darks/bias are reported as calibration sets, not
-staged. The ledger (`_organization/intake_ledger.db`) is durable primary state
+staged — the plan prints each set's library destination; copy it by hand (see
+"Filing library darks and bias" below). The ledger (`_organization/intake_ledger.db`) is durable primary state
 — unlike tracker.db, never delete it casually.
 
 **Night-of dating + the ±1-day dedupe probe.** Session dates follow the
@@ -234,6 +235,52 @@ python3 refresh.py                    # dashboard now shows built/available/stal
 Single-night sessions need no scaffolding — a session with files in its `Results/`
 folder is already "integrated"; the method (PixInsight / PI Magic) is auto-detected
 from which working folder was used.
+
+## Filing library darks and bias (by hand)
+
+Intake stages sessions only. Long darks and bias frames are *library* material
+(reusable across sessions), and intake does not copy them anywhere — it lists
+each set in the plan's `calibration — reported only` block with the folder it
+belongs in, derived from the same `[[rig]]` table the lights use:
+
+```
+calibration — reported only, not staged: copy each set BY HAND to the destination shown
+  mele1    dark  180.00s  gain125 -20…-19.9C  night 2026-10-15  50 file(s)  2.6 GB
+           → _Calibration Library/Dark/PoseidonCPro/-20C/Gain125/180s/Dark 2026-10-15/
+```
+
+The tree is `Dark/{Camera}/{Temp}/{Gain}/{Exp}/Dark {night}/` and
+`Bias/{Camera}/{Gain}/{night}/` under the working library's
+`_Calibration Library`. The temperature folder is the set's mean rounded to
+the nearest 5 °C (`-20C`, `-10C`, `0C`); a set whose frames spread more than
+10 °C was uncooled and goes under `ambient`, which coverage treats as matching
+any light temperature. Treat the line as a suggestion — if you know the set
+belongs in an existing bin, use that one. `no library destination derived`
+means the camera has no `[[rig]]`, the gain is unreadable, or the exposure is
+in ms (a dark-flat that found no flats to pair with, not library material).
+
+Nothing prompts you later: the coverage panel keeps saying `to shoot` for that
+combo until the raws are in the library, because it only sees the library.
+So, once the capture has finished and CCC has run:
+
+```bash
+# 1  every complete frame from one camera is the same size — one line means
+#    nothing was copied mid-write (a second line = truncated copies; re-run CCC)
+find "<import area>/Mele1_data/NINA/2026-10-15/DARK" -name "DARK__180*" -exec stat -f "%z" {} + | sort | uniq -c
+
+# 2  copy the frames into the destination folder (Finder is fine; create the
+#    intermediate folders as named)
+
+python3 refresh.py                    # coverage flips: to shoot → to build
+# 3  stack the set in WBPP, then file the master:
+python3 catalog.py --apply
+python3 refresh.py                    # to build → ok
+```
+
+Only the dark/bias frames move; the FlatWizard dark-flats in the same NINA
+`DARK/` folder were already staged with their session by intake. Auto-routing
+(intake copying these sets itself) is designed but unbuilt — BACKLOG.md
+"Intake walk phase".
 
 ## Building calibration masters (Bias + Dark)
 

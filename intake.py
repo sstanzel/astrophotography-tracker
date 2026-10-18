@@ -1006,17 +1006,25 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             for extra in reasons[1:]:
                 print(f"          {extra}")
 
-    cal_sets = calibration_sets(plan["calibration"])
+    cal_sets = calibration_sets(plan["calibration"], cfg["rigs"])
     if cal_sets:
         print(
-            "\ncalibration — reported only, not staged "
-            "(library routing arrives in a later milestone)"
+            "\ncalibration — reported only, not staged: copy each set BY HAND to the "
+            'destination shown\n  (USAGE.md "Filing library darks and bias"; '
+            "auto-routing is a later milestone)"
         )
         for c in cal_sets:
             print(
                 f"  {c['source']:<8} {c['kind']:<5} {c['exp']:<8} gain{c['gain']} "
                 f"{c['temp']}C  night {c['night']}  {c['count']:,} file(s)  {_gb(c['bytes'])}"
             )
+            if c["destination"]:
+                print(f"           → {c['destination']}")
+            else:
+                print(
+                    "           → no library destination derived (needs a mapped [[rig]], "
+                    "a readable gain, and a seconds exposure)"
+                )
 
     if plan["quarantine"]:
         print("\nquarantine — nothing copied; fix at the source or ignore")

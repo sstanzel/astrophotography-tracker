@@ -603,7 +603,81 @@ def group_sessions(
     return out
 
 
-def calibration_sets(records: list[dict]) -> list[dict]:
+# Library temperature folders step in 5 °C bins (-20C / -10C / 0C …): a set's
+# mean sensor temperature rounds to the nearest bin.
+TEMP_BIN_STEP_C = 5
+# A cooled sensor holds its setpoint within a few degrees across a set; a
+# spread wider than this means no cooling was running → the "ambient" folder,
+# which the library scan treats as matching lights at any temperature.
+AMBIENT_SPAN_C = 10
+LIBRARY_CAL_ROOT = "_Calibration Library"
+
+
+def temperature_folder(temps: list[float]) -> str | None:
+    """Name the library temperature folder a dark set belongs in.
+
+    Args:
+        temps: per-frame sensor temperatures (°C) of one calibration set.
+
+    Returns:
+        '-20C'-style bin of the mean, 'ambient' when the spread exceeds
+        AMBIENT_SPAN_C, or None when no frame carried a temperature.
+    """
+    if not temps:
+        return None
+    if max(temps) - min(temps) > AMBIENT_SPAN_C:
+        return "ambient"
+    mean = sum(temps) / len(temps)
+    binned = int(round(mean / TEMP_BIN_STEP_C)) * TEMP_BIN_STEP_C
+    return f"{binned}C"
+
+
+def gain_folder(gain: str) -> str | None:
+    """Library gain folder for a frame-name gain token ('125' → 'Gain125', ISO kept)."""
+    if gain.isdigit():
+        return f"Gain{gain}"
+    if re.fullmatch(r"ISO\d+", gain):
+        return gain
+    return None
+
+
+def calibration_destination(entry: dict, temps: list[float], rigs: list[dict]) -> str | None:
+    """Where a reported dark/bias set belongs in the library, if derivable.
+
+    Mirrors the trees the library scan reads back —
+    Dark/{Camera}/{Temp}/{Gain}/{Exp}/Dark {night} and
+    Bias/{Camera}/{Gain}/{night} — with the camera resolved through the
+    same [[rig]] table lights use. Copying is still a hand step; this only
+    names the folder so the plan can print it.
+
+    Args:
+        entry: one calibration_sets() entry (source/cam/kind/exp/unit/gain/night).
+        temps: per-frame sensor temperatures of the set.
+        rigs: parsed [[rig]] blocks.
+
+    Returns:
+        A library-relative folder path with trailing slash, or None when the
+        camera is unmapped, the gain unreadable, or (darks) the exposure is
+        not in seconds — the plan says so instead of guessing.
+    """
+    rig, _ = resolve_rig(rigs, entry["source"], entry["cam"], entry["night"])
+    gain = gain_folder(str(entry["gain"]))
+    if rig is None or gain is None:
+        return None
+    camera = rig["sensor"]
+    night = entry["night"].isoformat()
+    if entry["kind"] == "bias":
+        return f"{LIBRARY_CAL_ROOT}/Bias/{camera}/{gain}/{night}/"
+    if entry["kind"] != "dark" or entry["unit"] != "s":
+        return None
+    temp = temperature_folder(temps)
+    if temp is None:
+        return None
+    exposure = f"{float(entry['exp']):g}s"
+    return f"{LIBRARY_CAL_ROOT}/Dark/{camera}/{temp}/{gain}/{exposure}/Dark {night}/"
+
+
+def calibration_sets(records: list[dict], rigs: list[dict] | None = None) -> list[dict]:
     """Summarize library-calibration records (darks/bias) into display sets.
 
     Grouped by (source, camera, kind, exposure, gain, night) — deliberately
@@ -614,9 +688,12 @@ def calibration_sets(records: list[dict]) -> list[dict]:
     Args:
         records: calibration-bucket records from group_sessions() (each
             tagged with its source id).
+        rigs: parsed [[rig]] blocks; when given, each set also carries a
+            'destination' (see calibration_destination()), else None.
 
     Returns:
-        One dict per set, with count/bytes/temp range, sorted for display.
+        One dict per set, with count/bytes/temp range (+ destination), sorted
+        for display.
     """
     sets: dict[tuple, dict] = {}
     for rec in records:
@@ -633,7 +710,9 @@ def calibration_sets(records: list[dict]) -> list[dict]:
                 "night": rec["night"],
                 "count": 0,
                 "bytes": 0,
+                "destination": None,
                 "_temps": [],
+                "_raw": {"exp": rec["exp"], "unit": rec["unit"]},
             }
         entry["count"] += 1
         entry["bytes"] += rec["size"]
@@ -644,6 +723,9 @@ def calibration_sets(records: list[dict]) -> list[dict]:
     out = sorted(sets.values(), key=lambda e: (e["source"], e["night"], e["kind"], e["exp"]))
     for entry in out:
         temps = entry.pop("_temps")
+        raw = entry.pop("_raw")
+        if rigs is not None:
+            entry["destination"] = calibration_destination({**entry, **raw}, temps, rigs)
         if not temps:
             entry["temp"] = "?"
         elif min(temps) == max(temps):

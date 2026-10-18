@@ -34,6 +34,8 @@ running bare. When in doubt, run it bare and read.
 ## The routine (after a capture night, or a month of them)
 
 ```bash
+# 0  run the CCC tasks first — intake reads the import area on Stream, NOT the devices.
+#    A plan that stops weeks before last night means CCC hasn't run, not that intake is broken.
 python3 intake.py               # 1  read the plan: what's new, what's already in the library
 python3 intake.py --apply       # 2  copy it into staging — ends with a validation verdict per session
 python3 preflight.py --apply    # 3  file the passing sessions into the library
@@ -78,6 +80,7 @@ is your review shelf: data can sit there for a week while you decide.
 | "Did every past import survive? (bit-rot / deleted-by-hand check)" | `intake.py --audit` (add `--deep` to re-hash every byte) |
 | "I deleted/renamed staged stuff by hand and the plan is holding files" | put it back, or `intake.py --apply --reimport` for fresh copies |
 | "What's on the devices, without planning anything?" | `intake.py --census` |
+| "The plan listed a `calibration — reported only` set (library darks / bias)" | copy it by hand to the `→` folder the plan prints, then `refresh.py`; after WBPP, `catalog.py --apply` — USAGE.md "Filing library darks and bias" |
 | "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
 | "Which config, sources, rigs am I actually using?" | `intake.py --show-config` |
 | "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
