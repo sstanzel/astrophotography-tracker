@@ -66,10 +66,22 @@ populated files they become live out in the libraries.
 CCC clones each capture device into the import area; `intake.py` turns those
 device dumps into correctly-named staged session folders. The import area is
 **never modified** — intake only reads it; the only writes are verified copies
-into staging plus ledger rows. Everything device-specific ([[source]] roots,
-[[rig]] camera→Scope+Sensor mappings with date-ranged swap overrides,
+into staging plus ledger rows. Everything device-specific (`[intake]
+import_root` — the one folder the dumps live under, `[[source]]` roots relative
+to it, [[rig]] camera→Scope+Sensor mappings with date-ranged swap overrides,
 [[ignore]] never-imports) lives in `_organization/intake.toml` (template:
 `templates/intake.example.toml`) — none of it in code.
+
+**Two guards on the import area (added 2026-10-18).** If `import_root` does not
+exist, every intake command stops with a diagnosis that names the nearest
+existing parent folder — the volume being there means the folder was renamed
+(fix the one `import_root` line), only `/Volumes` existing means Stream is not
+mounted. And every top-level folder under the root that no `[[source]]` path
+or `logs` covers is listed as *unconfigured* in the plan and the census; the
+plan exits 1 and `--apply` refuses until you add a `[[source]]` for it or name
+it in `[intake] ignore_root_folders`. Before clearing the import area by hand,
+run `intake.py --show-config`: it prints the root's state and any unconfigured
+folders.
 
 ```bash
 python3 intake.py                     # THE PLAN (read-only): sessions to create, per-folder
@@ -124,7 +136,8 @@ frame-timestamp cross-check); a same-target+night session under a different
 name raises a would-duplicate warning instead of copying. Autorun/PHD2 logs
 copy to the night's LAST session (`log/`) — one home per night, even when
 guiding spanned targets. Long darks/bias are reported as calibration sets, not
-staged. The ledger (`_organization/intake_ledger.db`) is durable primary state
+staged — the plan prints each set's library destination; copy it by hand (see
+"Filing library darks and bias" below). The ledger (`_organization/intake_ledger.db`) is durable primary state
 — unlike tracker.db, never delete it casually.
 
 **Night-of dating + the ±1-day dedupe probe.** Session dates follow the
@@ -234,6 +247,52 @@ python3 refresh.py                    # dashboard now shows built/available/stal
 Single-night sessions need no scaffolding — a session with files in its `Results/`
 folder is already "integrated"; the method (PixInsight / PI Magic) is auto-detected
 from which working folder was used.
+
+## Filing library darks and bias (by hand)
+
+Intake stages sessions only. Long darks and bias frames are *library* material
+(reusable across sessions), and intake does not copy them anywhere — it lists
+each set in the plan's `calibration — reported only` block with the folder it
+belongs in, derived from the same `[[rig]]` table the lights use:
+
+```
+calibration — reported only, not staged: copy each set BY HAND to the destination shown
+  mele1    dark  180.00s  gain125 -20…-19.9C  night 2026-10-15  50 file(s)  2.6 GB
+           → _Calibration Library/Dark/PoseidonCPro/-20C/Gain125/180s/Dark 2026-10-15/
+```
+
+The tree is `Dark/{Camera}/{Temp}/{Gain}/{Exp}/Dark {night}/` and
+`Bias/{Camera}/{Gain}/{night}/` under the working library's
+`_Calibration Library`. The temperature folder is the set's mean rounded to
+the nearest 5 °C (`-20C`, `-10C`, `0C`); a set whose frames spread more than
+10 °C was uncooled and goes under `ambient`, which coverage treats as matching
+any light temperature. Treat the line as a suggestion — if you know the set
+belongs in an existing bin, use that one. `no library destination derived`
+means the camera has no `[[rig]]`, the gain is unreadable, or the exposure is
+in ms (a dark-flat that found no flats to pair with, not library material).
+
+Nothing prompts you later: the coverage panel keeps saying `to shoot` for that
+combo until the raws are in the library, because it only sees the library.
+So, once the capture has finished and CCC has run:
+
+```bash
+# 1  every complete frame from one camera is the same size — one line means
+#    nothing was copied mid-write (a second line = truncated copies; re-run CCC)
+find "<import area>/Mele1_data/NINA/2026-10-15/DARK" -name "DARK__180*" -exec stat -f "%z" {} + | sort | uniq -c
+
+# 2  copy the frames into the destination folder (Finder is fine; create the
+#    intermediate folders as named)
+
+python3 refresh.py                    # coverage flips: to shoot → to build
+# 3  stack the set in WBPP, then file the master:
+python3 catalog.py --apply
+python3 refresh.py                    # to build → ok
+```
+
+Only the dark/bias frames move; the FlatWizard dark-flats in the same NINA
+`DARK/` folder were already staged with their session by intake. Auto-routing
+(intake copying these sets itself) is designed but unbuilt — BACKLOG.md
+"Intake walk phase".
 
 ## Building calibration masters (Bias + Dark)
 
@@ -390,6 +449,32 @@ filing pass, on the initial scan of a new library, or a couple of times a
 season. Every check — both surfaces — is cataloged with severities and
 remedies in **docs/CHECKS.md**. Exit code 1 when any error-severity finding exists.
 
+## Fixing a session dated by the morning (redate)
+
+```bash
+python3 redate.py                                   # list every NIGHT_OF_DATE session (preview)
+python3 redate.py "M_63 HAC125DX ASI585MCPro 2026-06-06"           # preview one
+python3 redate.py "M_63 HAC125DX ASI585MCPro 2026-06-06" --sweep --apply   # fix it
+python3 redate.py --all --apply                     # fix every one the audit lists
+python3 refresh.py                                  # then: re-scan, refill the notes
+```
+
+Sessions hand-filed before the civil-night rule (2026-07-24) can carry the
+*morning's* date when every light was shot after midnight; the audit flags
+them `NIGHT_OF_DATE`. `redate.py` renames one or all of them to the night-of
+date: the folder, its notes/Results/.pxiproject and any dated export inside
+Results (Flat folders keep their own shoot date), blanks the date-derived
+`[sky]`/`[weather]` values so the next refresh recomputes them, rewrites any
+other session's hand `flats =` pointer to the old name, and updates the
+`tracker.db` row in place (same session_id — no vanished row, no `forget.py`).
+The new date is the lights' modal civil night from `tracker.db`, cross-checked
+against the frame names on disk. A session is **refused**, untouched, when its
+`PI Process/`/`PI Magic/` hold files (their manifests embed the old path — add
+`--sweep`, which empties them only once every keeper is in Results), when the
+corrected name already exists on disk or in the DB (a hand-made duplicate —
+merge by hand first), or when disk and DB disagree. Every `--apply` action
+lands in the action log.
+
 ## Recording publishes & prints
 
 No script — append a block to the session's or integration's `notes.toml` /
@@ -424,6 +509,7 @@ Commands at the tracker root — the ones you run:
 | `promote.py` | Copy keepers into `Results/` | `--apply`, `--only` |
 | `sweep.py` | Empty PI scratch folders (keeper-safe) | `--apply`, `--only`, `--promote` |
 | `audit.py` | Deep Data Health audit (consistency anomalies; see docs/CHECKS.md) | `--summary`, `--no-fs`, `--db` |
+| `redate.py` | Rename morning-dated sessions (audit `NIGHT_OF_DATE`) to their night-of date; fixes notes, pointers and the DB row | `--all`, `--sweep`, `--apply`, `--db` |
 | `bootstrap.py` | Fresh start: stamp out the `_organization/` skeleton | `--dry-run` |
 
 Machinery in `internal/` — chained by refresh or imported; run directly only when debugging:

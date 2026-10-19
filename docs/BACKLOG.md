@@ -213,7 +213,9 @@ rigs/ignores, census, plan with library dedupe, verified copies + ledger,
   The ledger schema already records everything undo needs.
 - Calibration auto-routing — long darks/bias sets (today: reported only) filed
   into `_Calibration Library/{Dark|Bias}/{Camera}/…` per the existing
-  conventions. Also ad-hoc camera dumps like the `R5 calibration/` CR3 folder
+  conventions. (2026-10-16: the plan now *prints* that destination per set —
+  `calibration_destination()` in intake_scan — so the hand step has an
+  address; the copy itself is still the deferred part.) Also ad-hoc camera dumps like the `R5 calibration/` CR3 folder
   (2026-07-15) — native raws with no filename grammar, out of intake's
   session world entirely.
 - `--file` — chain `preflight.py --apply` after a clean apply (one command
@@ -228,6 +230,34 @@ rigs/ignores, census, plan with library dedupe, verified copies + ledger,
 Run phase (later): filename grammars + device layout profiles fully config-
 driven (new capture software = config edit, not a fits_parser change);
 dashboard "last import" tile from the ledger `runs` table.
+
+## AstroWizard / Stacking Wizard (Luke Newbould, "Lukomatico") as a third processing path
+
+**Status:** idea · 2026-10-16
+
+Steve wants to evaluate Luke Newbould's AstroWizard and Stacking Wizard tools
+(the latter reportedly auto-sorts and grades subs). If adopted, they imply a
+**third scratch folder** inside a session/integration alongside `PI Process`
+and `PI Magic`: `sweep.py`'s `WORKING_FOLDERS` tuple and `detect_method()` in
+`internal/scan.py` are the two places that know the folder names, and the
+Method column would need a new value. An empty `AstroWizard/` folder already
+sits at the Stream library root (created 2026-09-02) — it is not a target and
+should move or go before the next scan flags it. Also decide whether a
+grading tool's output should feed the cull stage (`Rejected/`) or stay a
+tool-side artifact.
+
+## Unattached session calibration: offer a host across the dedupe boundary
+
+**Status:** idea · 2026-10-16
+
+The plan's `unattached` block (910 items on 2026-10-16) is flats/dark-flats
+whose civil night has no light session *in the plan* — usually because the
+night's lights are already in the library (so dedupe removed the host) or
+were shot the following afternoon. The tracker's `resolve_flats()` already
+pairs flats ±1 day inside the library; intake could offer the same: host on
+the already-in-library session (copy flats into its `Flat …` folder) or on the
+previous night's session, each as an explicit plan line. Until then these
+sets stay at the source and the library session shows `nearest`/`none`.
 
 ## Mosaics: panels as a target-token suffix family (like _adjacent)
 

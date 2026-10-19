@@ -72,6 +72,21 @@ def _as_date(value, where: str, errors: list[str]):
         return None
 
 
+def _resolve_source_path(value: str, import_root: str, where: str, errors: list[str]) -> str:
+    """Absolute form of a [[source]] path/logs value.
+
+    Absolute values pass through; relative ones are joined onto import_root.
+    A relative value with no import_root is a config error (recorded in
+    errors, value returned unchanged so loading can continue).
+    """
+    if not value or os.path.isabs(value):
+        return value
+    if not import_root:
+        errors.append(f"{where}: {value!r} is relative but [intake] import_root is not set")
+        return value
+    return os.path.normpath(os.path.join(import_root, value))
+
+
 def load_intake_config(path: str) -> dict:
     """Parse and validate intake.toml.
 
@@ -79,9 +94,10 @@ def load_intake_config(path: str) -> dict:
         path: absolute path of the config file.
 
     Returns:
-        {'settings': dict, 'sources': [dict], 'rigs': [dict]} — sources carry
-        id/label/path/layout; rigs carry source/camera/scope/sensor/adjacent
-        plus optional from/to dates.
+        {'settings': dict, 'sources': [dict], 'rigs': [dict], 'ignores': [dict]}
+        — sources carry id/label/path/layout/logs with path and logs already
+        absolute (relative values are joined onto [intake] import_root); rigs
+        carry source/camera/scope/sensor/adjacent plus optional from/to dates.
 
     Raises:
         SystemExit: on a missing/unparseable file or any validation problem —
@@ -107,6 +123,11 @@ def load_intake_config(path: str) -> dict:
         "hash": str(settings_raw.get("hash", "sha256") or "sha256").lower(),
         "copy_chn_logs": bool(settings_raw.get("copy_chn_logs", False)),
         "ledger": str(settings_raw.get("ledger", "") or ""),
+        # The one folder every device dump lives under. Declared once so a
+        # rename is a one-line fix and so intake can notice dump folders that
+        # no [[source]] covers (see unconfigured_root_folders).
+        "import_root": str(settings_raw.get("import_root", "") or "").strip(),
+        "ignore_root_folders": settings_raw.get("ignore_root_folders", []) or [],
         # The capture location's IANA zone — dates mtime-based frames (dslr
         # card dumps; filename stamps are already device-local). Change it
         # for an away-from-home import run, then change it back; see USAGE.md.
@@ -117,6 +138,13 @@ def load_intake_config(path: str) -> dict:
     }
     if settings["hash"] not in VALID_HASHES:
         errors.append(f"[intake] hash {settings['hash']!r} not one of {VALID_HASHES}")
+    if settings["import_root"] and not os.path.isabs(settings["import_root"]):
+        errors.append(f"[intake] import_root {settings['import_root']!r} must be an absolute path")
+    if not isinstance(settings["ignore_root_folders"], list) or not all(
+        isinstance(name, str) for name in settings["ignore_root_folders"]
+    ):
+        errors.append("[intake] ignore_root_folders must be a list of folder names")
+        settings["ignore_root_folders"] = []
     try:
         intake_scan.load_timezone(settings["timezone"])
     except SystemExit as exc:
@@ -128,6 +156,7 @@ def load_intake_config(path: str) -> dict:
         where = f"[[source]] #{i + 1}"
         sid = str(b.get("id", "") or "").strip()
         spath = str(b.get("path", "") or "").strip()
+        logs = str(b.get("logs", "") or "").strip()
         layout = str(b.get("layout", "") or "").strip().lower()
         if not sid:
             errors.append(f"{where}: missing id")
@@ -136,6 +165,10 @@ def load_intake_config(path: str) -> dict:
         seen_ids.add(sid)
         if not spath:
             errors.append(f"{where} ({sid}): missing path")
+        spath = _resolve_source_path(
+            spath, settings["import_root"], f"{where} ({sid}): path", errors
+        )
+        logs = _resolve_source_path(logs, settings["import_root"], f"{where} ({sid}): logs", errors)
         if layout not in VALID_LAYOUTS:
             errors.append(f"{where} ({sid}): layout {layout!r} not one of {VALID_LAYOUTS}")
         sources.append(
@@ -147,7 +180,7 @@ def load_intake_config(path: str) -> dict:
                 # Optional extra directory walked as a log folder — for capture
                 # setups whose guiding logs live OUTSIDE the source root (e.g.
                 # PHD2 on a NINA PC writing to a sibling PHD2/ folder).
-                "logs": str(b.get("logs", "") or "").strip(),
+                "logs": logs,
             }
         )
     if not sources:
@@ -265,6 +298,82 @@ def resolve_ledger(settings: dict) -> str:
 # ==========================================================================
 # --show-config
 # ==========================================================================
+def import_root_problem(settings: dict) -> str | None:
+    """Why the configured import root is unusable, or None when it exists or is unset.
+
+    Names the nearest ancestor that does exist so a renamed folder (the
+    volume is there, the folder is not) reads differently from a dismounted
+    volume (only the mount point's parent, e.g. /Volumes, exists).
+    """
+    root = settings.get("import_root", "")
+    if not root or os.path.isdir(root):
+        return None
+    ancestor = os.path.dirname(root.rstrip(os.sep))
+    while ancestor and not os.path.isdir(ancestor):
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            break
+        ancestor = parent
+    return (
+        f"import root not found:\n  {root}\n"
+        f"nearest existing folder:\n  {ancestor or os.sep}\n"
+        "If that folder is on the volume, the import root was renamed or moved — "
+        "update [intake] import_root in intake.toml. If it is only the mount point's "
+        "parent (e.g. /Volumes), the volume is not mounted."
+    )
+
+
+def unconfigured_root_folders(cfg: dict) -> list[str]:
+    """Top-level folders under import_root that no [[source]] path or logs covers.
+
+    A folder is covered when a configured path equals it or lies beneath it
+    (Mele1_data is covered by Mele1_data/NINA and Mele1_data/PHD2). Hidden
+    entries and names listed in [intake] ignore_root_folders are left out.
+    Returns [] when no import root is configured, it does not exist, or a
+    source IS the root (its walk already covers everything).
+    """
+    root = cfg["settings"].get("import_root", "")
+    if not root or not os.path.isdir(root):
+        return []
+    covered: set[str] = set()
+    for source in cfg["sources"]:
+        for path in (source["path"], source["logs"]):
+            if not path:
+                continue
+            rel = os.path.relpath(os.path.normpath(path), root)
+            if rel == ".":
+                return []
+            if not rel.startswith(".."):
+                covered.add(rel.split(os.sep)[0])
+    ignored = set(cfg["settings"].get("ignore_root_folders", []))
+    return sorted(
+        name
+        for name in os.listdir(root)
+        if os.path.isdir(os.path.join(root, name))
+        and not name.startswith(".")
+        and name not in covered
+        and name not in ignored
+    )
+
+
+def require_import_root(settings: dict) -> None:
+    """Exit with the import-root diagnosis when the configured root is missing."""
+    problem = import_root_problem(settings)
+    if problem:
+        raise SystemExit(problem)
+
+
+def print_unconfigured(root: str, names: list[str]) -> None:
+    """The block both --census and the plan print for uncovered dump folders."""
+    print("\nunconfigured folders under the import root — NOT scanned, nothing in them is counted")
+    for name in names:
+        print(f"  {os.path.join(root, name)}")
+    print(
+        "  add a [[source]] block for each, or list the name under [intake] "
+        "ignore_root_folders; --apply is blocked until then"
+    )
+
+
 def show_config(cfg: dict, config_path: str) -> None:
     """Print the resolved configuration: settings, sources, rig table."""
     settings = cfg["settings"]
@@ -282,6 +391,18 @@ def show_config(cfg: dict, config_path: str) -> None:
         print("pxiproject    : not set — session projects will not be stamped")
     print(f"CHN logs      : {'copied' if settings['copy_chn_logs'] else 'skipped'}")
     print(f"Timezone      : {settings['timezone']}  (civil-night dating)")
+    if settings["import_root"]:
+        state = "mounted" if os.path.isdir(settings["import_root"]) else "NOT FOUND"
+        print(f"Import root   : {settings['import_root']}  ({state})")
+        if settings["ignore_root_folders"]:
+            print(
+                f"              ignored root folders: {', '.join(settings['ignore_root_folders'])}"
+            )
+        unconfigured = unconfigured_root_folders(cfg)
+        if unconfigured:
+            print(f"              UNCONFIGURED root folders: {', '.join(unconfigured)}")
+    else:
+        print("Import root   : not set — source paths are absolute; new dump folders go unnoticed")
 
     print(f"\nSources ({len(cfg['sources'])}):")
     for s in cfg["sources"]:
@@ -298,9 +419,7 @@ def show_config(cfg: dict, config_path: str) -> None:
         if rig_is_dated(r):
             span = f"  ({r['from'] or '…'} → {r['to'] or '…'})"
         adj = "  [adjacent]" if r["adjacent"] else ""
-        print(
-            f"  {r['source']} / {r['camera']:<16} → {r['scope']} + {r['sensor']}{span}{adj}"
-        )
+        print(f"  {r['source']} / {r['camera']:<16} → {r['scope']} + {r['sensor']}{span}{adj}")
 
 
 # ==========================================================================
@@ -349,9 +468,7 @@ def render_census(source: dict, scan: dict, verbose: bool) -> int:
         grammars = ", ".join(
             f"{g} {n:,}" for g, n in _grouped_counter(science, lambda r: r["grammar"])
         )
-        cameras = ", ".join(
-            f"{c} {n:,}" for c, n in _grouped_counter(science, lambda r: r["cam"])
-        )
+        cameras = ", ".join(f"{c} {n:,}" for c, n in _grouped_counter(science, lambda r: r["cam"]))
         nights = sorted({r["night"] for r in science})
         print(f"  science {len(science):,}: {kinds}")
         print(f"    grammars: {grammars}")
@@ -403,6 +520,7 @@ def run_census(cfg: dict, args) -> None:
     if not sources:
         raise SystemExit(f"no source matches {args.source}")
 
+    require_import_root(cfg["settings"])
     bad = 0
     for source in sources:
         if not os.path.isdir(source["path"]):
@@ -410,6 +528,10 @@ def run_census(cfg: dict, args) -> None:
             continue
         scan = intake_scan.scan_source(source, cfg["settings"])
         bad += 1 if render_census(source, scan, args.verbose) else 0
+    unconfigured = unconfigured_root_folders(cfg)
+    if unconfigured:
+        print_unconfigured(cfg["settings"]["import_root"], unconfigured)
+        bad += 1
     print("\ncensus only — nothing was copied.")
     sys.exit(1 if bad else 0)
 
@@ -489,9 +611,7 @@ def library_light_signature(session_path: str) -> tuple[int, set[str]]:
     sigs: set[str] = set()
     for root, dirs, files in os.walk(session_path):
         dirs[:] = [
-            d
-            for d in dirs
-            if d not in SCRATCH_DIR_MARKERS and not d.endswith(SCRATCH_DIR_SUFFIXES)
+            d for d in dirs if d not in SCRATCH_DIR_MARKERS and not d.endswith(SCRATCH_DIR_SUFFIXES)
         ]
         for f in files:
             if f.startswith("._"):
@@ -536,7 +656,9 @@ def load_registry_vocab() -> dict:
     }
 
 
-def projected_preflight(session: dict, vocab: dict, staged_names: set[str]) -> tuple[str, list[str]]:
+def projected_preflight(
+    session: dict, vocab: dict, staged_names: set[str]
+) -> tuple[str, list[str]]:
     """The disk-independent subset of preflight's checks for a PLANNED session.
 
     (The full check_session() needs the folder on disk; --apply runs the real
@@ -692,9 +814,7 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
     attention: list[str] = []
     for sid, scan in sorted(scans.items()):
         if scan.get("logs_dir_missing"):
-            attention.append(
-                f"{sid}: configured logs folder not found: {scan['logs_dir_missing']}"
-            )
+            attention.append(f"{sid}: configured logs folder not found: {scan['logs_dir_missing']}")
     known_by_source = {sid: intake_ledger.known_files(con, sid) for sid in scans}
 
     gone_sessions: set[str] = set()  # already carry a missing-from-staging line
@@ -724,7 +844,9 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                 _lib_n, lib_sigs = library_light_signature(alt_path)
                 if src_sigs and src_sigs <= lib_sigs:
                     existing = alt_path
-                    date_off_note = f"as {alt_name} (library dates it {alt_night}) — timestamps match"
+                    date_off_note = (
+                        f"as {alt_name} (library dates it {alt_night}) — timestamps match"
+                    )
                     break
                 if src_sigs & lib_sigs:
                     overlap_hold = (
@@ -792,8 +914,10 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                 elif os.path.exists(dest_abs):
                     decision = "hold"
                     note = "destination exists but is not in the ledger — never overwritten"
-                if note and decision != "skip" and not note.startswith(
-                    ("previously imported", "reimport —")
+                if (
+                    note
+                    and decision != "skip"
+                    and not note.startswith(("previously imported", "reimport —"))
                 ):
                     attention.append(f"{sess['name']}: {os.path.basename(rec['relpath'])} — {note}")
                 sess["files"].append(
@@ -837,9 +961,7 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
         token = sess["name"].split(" ")[0].lower()
         planned_adjacent = token.endswith("_adjacent")
         base = token[: -len("_adjacent")] if planned_adjacent else token
-        dest_folder = next(
-            (f for t, f in vocab["targets"].items() if t.lower() == base), None
-        )
+        dest_folder = next((f for t, f in vocab["targets"].items() if t.lower() == base), None)
         twins = [
             name
             for name, is_adjacent in lib_index["by_folder_night"].get(
@@ -899,6 +1021,7 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
         "vocab": vocab,
         "plan": plan,
         "attention": attention,
+        "unconfigured": unconfigured_root_folders(cfg),
     }
 
 
@@ -915,12 +1038,16 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
 
     print("Intake plan")
     print(f"Config  : {args.config}")
-    state = "" if staging and os.path.isdir(staging) else "  (does not exist yet — created on --apply)"
+    state = (
+        "" if staging and os.path.isdir(staging) else "  (does not exist yet — created on --apply)"
+    )
     print(f"Staging : {staging}{state}")
     n_known = sum(1 for _ in intake_ledger.all_copied_rows(ctx["con"]))
     print(f"Ledger  : {ctx['ledger_path']}  ({n_known:,} copies recorded)")
     if ctx["interrupted"]:
-        print(f"          {ctx['interrupted']} interrupted run(s) relabeled — their files re-offer below")
+        print(
+            f"          {ctx['interrupted']} interrupted run(s) relabeled — their files re-offer below"
+        )
     for label, _path, mounted in ctx["lib_index"]["libraries"]:
         note = "mounted" if mounted else "NOT MOUNTED — its sessions are invisible to dedupe"
         print(f"Dedupe  : library {label} — {note}")
@@ -986,7 +1113,9 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             if counts["skip"]:
                 print(f"      skipped    {counts['skip']:,} file(s) already imported (ledger)")
             if counts["hold"]:
-                print(f"      held       {counts['hold']:,} file(s) need a decision — see attention")
+                print(
+                    f"      held       {counts['hold']:,} file(s) need a decision — see attention"
+                )
             stamps = f"{sess['name']} notes.toml"
             if settings["pxiproject_template"]:
                 stamps += f" · {sess['name']}.pxiproject (from template)"
@@ -1000,23 +1129,30 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
                 )
             verdict, reasons = projected_preflight(sess, ctx["vocab"], staged_names)
             print(
-                f"      preflight (projected) {verdict}"
-                + (f" — {reasons[0]}" if reasons else "")
+                f"      preflight (projected) {verdict}" + (f" — {reasons[0]}" if reasons else "")
             )
             for extra in reasons[1:]:
                 print(f"          {extra}")
 
-    cal_sets = calibration_sets(plan["calibration"])
+    cal_sets = calibration_sets(plan["calibration"], cfg["rigs"])
     if cal_sets:
         print(
-            "\ncalibration — reported only, not staged "
-            "(library routing arrives in a later milestone)"
+            "\ncalibration — reported only, not staged: copy each set BY HAND to the "
+            'destination shown\n  (USAGE.md "Filing library darks and bias"; '
+            "auto-routing is a later milestone)"
         )
         for c in cal_sets:
             print(
                 f"  {c['source']:<8} {c['kind']:<5} {c['exp']:<8} gain{c['gain']} "
                 f"{c['temp']}C  night {c['night']}  {c['count']:,} file(s)  {_gb(c['bytes'])}"
             )
+            if c["destination"]:
+                print(f"           → {c['destination']}")
+            else:
+                print(
+                    "           → no library destination derived (needs a mapped [[rig]], "
+                    "a readable gain, and a seconds exposure)"
+                )
 
     if plan["quarantine"]:
         print("\nquarantine — nothing copied; fix at the source or ignore")
@@ -1051,6 +1187,9 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
         for line in ctx["attention"]:
             print(f"  {line}")
 
+    if ctx["unconfigured"]:
+        print_unconfigured(settings["import_root"], ctx["unconfigured"])
+
     n_cal = len(plan["calibration"])
     n_quar = len(plan["quarantine"])
     n_unmapped = sum(len(g["records"]) for g in plan["unmapped"])
@@ -1073,8 +1212,10 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     if remainder:
         print("ERROR plan equation remainder is not zero — grouping bug, do not trust this plan")
         return 1
+    if ctx["unconfigured"]:
+        print("ERROR unconfigured folders under the import root (see above) — --apply is blocked")
+        return 1
     return 0
-
 
 
 # ==========================================================================
@@ -1114,7 +1255,11 @@ def run_audit(cfg: dict, args) -> None:
     for row in rows:
         staged = os.path.join(staging, row["dest_relpath"])
         filed = _filed_path(lib_index, row["session"], row["dest_relpath"])
-        path = staged if os.path.exists(staged) else (filed if filed and os.path.exists(filed) else None)
+        path = (
+            staged
+            if os.path.exists(staged)
+            else (filed if filed and os.path.exists(filed) else None)
+        )
         if path is None:
             missing_by_session[row["session"]] = missing_by_session.get(row["session"], 0) + 1
             continue
@@ -1130,9 +1275,7 @@ def run_audit(cfg: dict, args) -> None:
         n_ok += 1
 
     for session, n in sorted(missing_by_session.items()):
-        failures.append(
-            f"missing: {n} file(s) of {session!r} in neither staging nor the library"
-        )
+        failures.append(f"missing: {n} file(s) of {session!r} in neither staging nor the library")
     print(f"\n{n_ok:,} of {len(rows):,} verified ok")
     for line in failures:
         print(f"  FAIL  {line}")
@@ -1300,6 +1443,7 @@ def run_plan(cfg: dict, args) -> None:
     sources = [s for s in cfg["sources"] if not args.source or s["id"] in args.source]
     if not sources:
         raise SystemExit(f"no source matches {args.source}")
+    require_import_root(cfg["settings"])
     scans: dict[str, dict] = {}
     for source in sources:
         if not os.path.isdir(source["path"]):

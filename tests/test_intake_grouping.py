@@ -204,3 +204,90 @@ def test_session_folder_name_matches_grammar():
 
     assert name == "M_5 RASA8 ASI2600MCAir 2026-07-08"
     assert SESSION_RE.match(name)
+
+
+# --- calibration sets: the hand-filing destination hint -------------------
+
+from intake_scan import calibration_sets, temperature_folder  # noqa: E402
+
+MELE_RIG = {
+    **RIG,
+    "source": "mele",
+    "camera": "Poseidon-C PRO",
+    "scope": "Pleiades111",
+    "sensor": "PoseidonCPro",
+}
+
+
+def cal_rec(kind, ts, temp, cam="Poseidon-C PRO", exp="180.00", unit="s", gain="125"):
+    """A calibration-bucket record as group_sessions() tags it (source added)."""
+    r = rec(kind, "", ts, cam=cam, exp=exp, unit=unit)
+    r.update(source="mele", gain=gain, temp=temp)
+    return r
+
+
+def test_temperature_folder_bins_mean_to_nearest_five_degrees():
+    assert temperature_folder([-19.9, -20.0, -20.0]) == "-20C"
+    assert temperature_folder([-9.3, -2.4]) == "-5C"
+    assert temperature_folder([-3.3, 2.8]) == "0C"
+
+
+def test_temperature_folder_wide_spread_is_ambient_and_empty_is_none():
+    assert temperature_folder([23.8, 37.6]) == "ambient"
+    assert temperature_folder([]) is None
+
+
+def test_calibration_sets_dark_destination_follows_library_tree():
+    # 22:00 and 23:30 on the same evening → one civil night (2026-07-08)
+    recs = [
+        cal_rec("dark", NIGHT, "-19.9"),
+        cal_rec("dark", NIGHT.replace(hour=23, minute=30), "-20.0"),
+    ]
+
+    sets = calibration_sets(recs, [MELE_RIG])
+
+    assert len(sets) == 1
+    assert sets[0]["destination"] == (
+        "_Calibration Library/Dark/PoseidonCPro/-20C/Gain125/180s/Dark 2026-07-08/"
+    )
+    assert sets[0]["temp"] == "-20…-19.9"  # the range display is unchanged
+
+
+def test_calibration_sets_bias_destination_has_no_temp_or_exposure_level():
+    recs = [cal_rec("bias", NIGHT, "-20.0", exp="0.001", unit="s")]
+
+    sets = calibration_sets(recs, [MELE_RIG])
+
+    assert sets[0]["destination"] == "_Calibration Library/Bias/PoseidonCPro/Gain125/2026-07-08/"
+
+
+def test_calibration_sets_unmapped_camera_has_no_destination():
+    recs = [cal_rec("dark", NIGHT, "-20.0", cam="ZWO ASI220MM Mini")]
+
+    sets = calibration_sets(recs, [MELE_RIG])
+
+    assert sets[0]["destination"] is None
+
+
+def test_calibration_sets_millisecond_dark_has_no_destination():
+    # A ms dark that found no flat to pair with is not library material.
+    recs = [cal_rec("dark", NIGHT, "25.0", exp="25.0", unit="ms")]
+
+    sets = calibration_sets(recs, [MELE_RIG])
+
+    assert sets[0]["destination"] is None
+
+
+def test_calibration_sets_unreadable_gain_has_no_destination():
+    recs = [cal_rec("dark", NIGHT, "-20.0", gain="?")]
+
+    sets = calibration_sets(recs, [MELE_RIG])
+
+    assert sets[0]["destination"] is None
+
+
+def test_calibration_sets_without_rigs_omits_destination():
+    sets = calibration_sets([cal_rec("dark", NIGHT, "-20.0")])
+
+    assert sets[0]["destination"] is None
+    assert "_temps" not in sets[0] and "_raw" not in sets[0]

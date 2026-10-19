@@ -7,8 +7,12 @@ lifetime?") without opening FITS headers. Migrated from Claude Cowork to Claude 
 
 ## What lives where
 
-- **This folder (`~/ClaudeCode/Astrophotography/`)** = the *code, registry, DB, and
-  outputs* — the whole management layer. It does **NOT** contain the image data.
+- **This folder (`~/Projects/Astrophotography/` — settled 2026-10-18; the root
+  `CLAUDE.md` one level above `_organization/` is the topic map for all AI tools and lists
+  the retired paths — `~/ClaudeCode/Astrophotography`, `~/projects/astrophotography`,
+  `~/Claude Cowork Projects/astrophotography` — none of which exist now)** = the *code,
+  registry, DB, and outputs* — the whole
+  management layer. It does **NOT** contain the image data.
   - `_organization/tracker/` — the Python pipeline + SQLite DB + generated outputs
     (see "The tracker" below). This is the **code home** — run the scripts from here.
   - `_organization/` (registry) — controlled vocabularies as *empty directories whose
@@ -37,9 +41,9 @@ lifetime?") without opening FITS headers. Migrated from Claude Cowork to Claude 
   - Lifetime archive: Peak on Massif NAS — `/Volumes/peak/Pictures/Astrophotography/Astrophotography Library/`
   - Both must be **mounted** for the scan (`refresh.py` / `internal/scan.py`) to see real frames.
 
-> The `_organization` tree here is byte-identical to the copy that still sits inside the
-> Stream library (being kept as a `_`-prefixed snapshot). The scan auto-skips any
-> top-level folder starting with `_` or `.`, so that snapshot is harmless in place.
+> There is no longer an `_organization` snapshot inside the Stream library (the
+> `_`-prefixed copy was gone by 2026-10-16). The scan still auto-skips any top-level
+> folder starting with `_` or `.`, so one could be re-created harmlessly if ever wanted.
 
 ## Core conventions (summary — paper §5 has the authority)
 
@@ -130,8 +134,13 @@ Key files in `_organization/tracker/`:
   **The ledger (`_organization/intake_ledger.db`) is durable primary state — never
   delete casually (unlike tracker.db).** Config: `_organization/intake.toml` (prod,
   live since 2026-07-25: 5 sources incl. `r5card`, staging/ledger at defaults; the
-  `intake.test*.toml` snapshot configs remain for dev). Template:
-  `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 111).
+  `intake.test*.toml` snapshot configs remain for dev). **Import root
+  (2026-10-18):** `[intake] import_root` names the one folder the dumps live
+  under and `[[source]]` paths are relative to it; a missing root stops every
+  command with a renamed-vs-unmounted diagnosis, and any top-level folder there
+  that no source covers is listed as *unconfigured* and blocks `--apply`
+  (opt out per folder via `ignore_root_folders`). Template:
+  `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 136).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former
@@ -152,8 +161,16 @@ Key files in `_organization/tracker/`:
 - `internal/populate_notes.py`, `sweep.py` (was `clean_processing.py`),
   `internal/validate.py`, `audit.py` (was `scrub.py`) — notes / cleanup / validation /
   deep Data Health audit.
-- **Action log (added 2026-07-12):** the five mutating scripts (`intake`, `preflight`,
-  `catalog`, `promote`, `sweep`) append every `--apply`
+- `redate.py` (added 2026-10-19) — renames a session the audit flags
+  `NIGHT_OF_DATE` (hand-filed with the morning's date) to its night-of date:
+  folder + notes/Results/.pxiproject/dated exports, blanks `[sky]`/`[weather]`
+  for refresh to refill, rewrites other sessions' hand `flats =` pointers,
+  updates the `tracker.db` row in place. Preview default, `--apply`, `--all`,
+  `--sweep` (empties PI scratch first; refused while a keeper isn't in Results).
+  Refuses when the corrected name already exists (a hand duplicate — e.g. the
+  two M 36 2026-02-06/07 folders hold the same 55 frames with different culls).
+- **Action log (added 2026-07-12):** the six mutating scripts (`intake`, `preflight`,
+  `catalog`, `promote`, `sweep`, `redate`) append every `--apply`
   action (move/rename/copy/delete, full paths) to `_organization/dev/actions.log`
   via `astro_config.log_actions()` — append-only, tiny, previews write nothing.
   Printed output uses `→` (never ASCII `->`, which sheds stray empty files if a
@@ -165,7 +182,7 @@ Key files in `_organization/tracker/`:
 - `internal/build_paper.js` — regenerates the spec docx (into `_organization/reports/`).
 - `tracker.db` — the populated database, at the tracker root. **Last full run: 2026-07-25.**
 
-**To run — one command:** `cd "~/ClaudeCode/Astrophotography/_organization/tracker"` with
+**To run — one command:** `cd "~/Projects/Astrophotography/_organization/tracker"` with
 Stream + Peak mounted, then `python3 refresh.py` — it chains `internal/scan.py` (rescan → DB) →
 `export_html.py` + `export_xlsx.py` (regenerate dashboard + xlsx) → copy both to the
 `[mirror]` folder in `config.toml` (OneDrive). Flags: `--no-scan` (only re-render, e.g.
@@ -464,7 +481,7 @@ the checkout is on `main`; the `intake` branch is deletable. (GitHub's merge but
 falsely reported the PR CONFLICTING — its server-side merge can't follow the
 flat→`internal/` renames; the merge was done locally, cleanly, and pushed.) Parallel-agent convention: each agent works
 in its own worktree on its own branch, PRs are the merge points, Steve merges. Additional change-management
-copies: the OneDrive outputs mirror + the `_`-prefixed `_organization` snapshot on Stream.
+copies: the OneDrive outputs mirror (the `_organization` snapshot on Stream no longer exists).
 
 ## Related
 
