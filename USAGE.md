@@ -100,6 +100,33 @@ python3 intake.py --reimport          # re-offer copies that vanished (deleted s
 python3 intake.py --show-config       # parsed sources, rig table, resolved paths
 ```
 
+**Where flats go (decided 2026-10-19).** Flats and dark-flats belong to the
+same-rig session on their *own civil night* when one exists — whether the
+lights came before the flats (next-morning flats) or after them (dusk flats
+taken before the session). Otherwise they belong to the **most recent
+same-rig session before them**, however far back: next-afternoon flats, flats
+a day later, a flat day after a cloudy night — all go to the last session
+that rig shot. Flats never attach to a later night. "Same rig" is scope *and*
+sensor; flats from another optical train are never offered. Intake looks at
+the sessions in the plan first, then at the library (the night's lights may
+already be filed). Two things are flagged rather than refused: a host that
+already holds flats still takes the set as a second Flat folder (a reshoot
+after a dust change is legitimate), and a gap of more than two days between
+the prior session and the flats gets an attention line — look before
+`--apply`. Several sessions on the host night: the last-ending one hosts, the
+others point at it (the same-night convention).
+
+Mechanically, a library host gets a *calibration-only* plan entry named
+exactly as that session (`flats for an EXISTING library session`): intake
+stages the Flat folder under the host's name, dated by the set's own night
+(or reusing the host's hand-named Flat folder for that night), and
+`preflight.py --apply` **merges** it into the library session (`MERGED`),
+file by file when the folder is already there. The same path catches an
+already-filed session whose flats never made it into the library (`… not
+filed → offered below`); files already present report `already` and are
+never copied. Only sets with no same-rig session on or before their night
+stay `unattached`.
+
 When equipment changes (camera moves to another scope, a rig's `adjacent`
 role ends): **close out, don't edit** — add `to = <last CIVIL night in the
 old configuration>` (the session-date convention: pre-noon frames belong to
@@ -173,6 +200,8 @@ python3 intake.py                     # review the plan (see above)
 python3 intake.py --apply             # stage the new sessions
 python3 preflight.py                  # validate the staged sessions (report only)
 python3 preflight.py --apply          # file the passing ones into the library
+                                      #   (a calibration-only folder — intake's hosted
+                                      #   flats — is MERGED into its existing session)
                                       #   --force also files WARNs; FAILs never move
 python3 refresh.py                    # rescan -> DB -> dashboard + xlsx -> mirror
                                       #   (includes the moon/weather notes backfill;

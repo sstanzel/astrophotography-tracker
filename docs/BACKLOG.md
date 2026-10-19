@@ -46,7 +46,9 @@ skip archived rows in the walk (--audit still checks everything).
 
 ## Mono flat days: filter-aware flats + bidirectional nearest (minicam8)
 
-**Status:** designed · 2026-07-24
+**Status:** designed · 2026-07-24 · *placement half shipped 2026-10-19* (the
+±1-day host rule, see "Unattached session calibration" below); the
+`resolve_flats()` filter-awareness and bidirectional-nearest halves remain.
 
 Motivating case: `Mele2_data/NINA/Redcat51_minicam8/2026-07-11/` — a full-wheel
 flat day with no light session that night for the rig. `FLAT/` = 33×7 filters
@@ -248,7 +250,18 @@ tool-side artifact.
 
 ## Unattached session calibration: offer a host across the dedupe boundary
 
-**Status:** idea · 2026-10-16
+**Status:** done · 2026-10-19 — `intake_scan.host_unattached()` hosts each
+unattached flat set on the same-rig session of its own civil night, else the
+most recent prior same-rig session however far back, never a later night
+(plan first, then library). A library host becomes a calibration-only plan
+entry staged under its name, and `preflight.py` merges it (`MERGED`, file by
+file into an existing Flat folder). Also splits unfiled flats off `already in
+library` sessions. A host with flats already is flagged, a gap > 2 days gets
+an attention line. Rule in plain English: docs/IMPORTING.md "Where flats go".
+**Correction to the 2026-07-24 design note above:** "morning-of joins
+morning-after" was wrong — Steve never shoots flats for a session that
+follows except on the same night (dusk flats); a morning set with no lights
+the night before goes BACK to the prior session. (Was: idea · 2026-10-16.)
 
 The plan's `unattached` block (910 items on 2026-10-16) is flats/dark-flats
 whose civil night has no light session *in the plan* — usually because the
@@ -360,6 +373,46 @@ Tracked in the paper; listed here so the backlog is one-stop:
 - Session naming by civil vs astronomical (noon-to-noon) date.
 
 ---
+
+## A third processing tool: AstroWizard / StackingWizard as a recognized working folder
+
+**Status:** idea · 2026-10-19 (Steve has barely used it; decide after trying
+<https://astrowizard.lukomatico.com/>)
+
+Today the folder model knows two recreatable scratch folders, `PI Process/`
+(PixInsight) and `PI Magic/` (PI Magic Studio), and everything built on it
+hard-codes that pair: `scan.detect_method()` + `PROCESSING_DIRS` (the Method
+column: PixInsight | PI Magic | other), `promote.WORKING_FOLDERS` (where
+keepers are looked for), `sweep.WORKING_FOLDERS` (what gets emptied,
+keeper-safe), intake's scratch-folder markers in `library_light_signature()`,
+the notes template's `integration_method`, STYLE.md's Method values, and the
+PostHaste session skeleton. AstroWizard (and its StackingWizard stacker)
+would be a third tool with its own scratch output.
+
+State on 2026-10-19: exactly one `AstroWizard/` folder exists in either
+library — `M 106 spiral galaxy/M_106 RASA8 ASI2600MCAir 2026-05-12/AstroWizard/`
+holding one 627 KB JPEG export (`… AstroWizard.jpeg`). By the folder model that
+JPEG is a keeper (an export other programs open) and belongs in `Results/`,
+not in a working folder; nothing in the tracker recognizes the folder, so it
+is silently ignored (no Method, no sweep, no promote).
+
+If AstroWizard earns a place, do it as one consistent change, not a special
+case: (1) add `AstroWizard` to the working-folder tuple that scan, promote,
+sweep and intake share — ideally ONE constant in `astro_config` instead of the
+four copies that exist now; (2) `detect_method()` returns `AstroWizard` when
+that folder holds files (precedence to decide: newest-modified folder wins is
+more honest than a fixed order once there are three); (3) keeper patterns:
+learn what AstroWizard/StackingWizard write (master format, exports) so
+`promote.py` can lift them to `Results/` before `sweep.py` empties the folder;
+(4) PostHaste gets the folder in the session skeleton, and a one-time
+idempotent backfill stamps an empty `AstroWizard/` into every existing session
+in both libraries (same shape as the 2026-07-11 notes backfill — the library is
+mostly unprocessed, so this is a full-library opportunity, not a going-forward
+rule); (5) STYLE.md + the dashboard Method column gain the third value.
+Decision first: is a third processing path worth the folder churn, or is
+AstroWizard an occasional tool whose output just goes to `Results/`? If the
+latter, the only change is to move today's JPEG into Results and leave the
+model at two.
 
 ## Done
 

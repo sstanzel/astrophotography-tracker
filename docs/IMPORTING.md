@@ -86,6 +86,34 @@ is your review shelf: data can sit there for a week while you decide.
 | "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
 | "Quick dashboard re-render after editing a manifest, nothing mounted" | `refresh.py --no-scan` (skips the notes backfill too; `--notes` forces it) |
 
+## Where flats go
+
+Flats are per-session, and every flat set has exactly one session it
+calibrates. The rule intake applies, decided 2026-10-19:
+
+1. **Same civil night first.** If the same rig (scope *and* sensor) shot
+   lights on the flats' own civil night — noon to noon, dated by the evening —
+   the flats belong to that session. It does not matter whether the flats
+   came before the lights (dusk flats) or after them (next-morning flats).
+2. **Otherwise, the most recent prior session.** Flats shot the next
+   afternoon, a day later, or after a cloudy night go to the last session
+   that rig shot, however far back that is.
+3. **Never forward.** Flats are never attached to a session that comes later,
+   except through rule 1 (same night).
+
+Why: flats record the dust and rotation state of the optical train *as it was
+when the lights were shot*, and that state is only known to match the session
+immediately before. A session that follows will get its own flats.
+
+What you see in the plan: a hosted set prints as `hosts N flats/dark-flats
+shot <date> (same night | N day(s) after the prior session)`. Two situations
+are flagged, not refused: the host already has flats (the set is filed beside
+them as a second Flat folder — a reshoot after a dust change is normal), and
+a gap over two days (an attention line asks you to confirm before `--apply`).
+A set whose rig has no session on or before its night stays `unattached`.
+When the host session is already in the library, intake stages the Flat
+folder under that session's name and `preflight.py --apply` merges it in.
+
 ## Where the knobs live
 
 One config file per concern, all under `_organization/`:
