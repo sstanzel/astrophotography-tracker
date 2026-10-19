@@ -619,50 +619,45 @@ def group_sessions(
 # --------------------------------------------------------------------------
 # Hosting session calibration across nights (and across the dedupe boundary)
 # --------------------------------------------------------------------------
-# A flat set with no light session on its own civil night still belongs to a
-# session: flats shot the next afternoon calibrate the night before, flats
-# shot before dusk calibrate the night that follows. Decided design
-# (BACKLOG "Unattached session calibration"): host = the nearest same-rig
-# session within ±1 day, the direction chosen by the set's time of day,
-# looking first at the sessions in this plan and then at the library.
-HOST_WINDOW_DAYS = 1
+# Where do flats go? (decided with Steve 2026-10-19; USAGE.md and
+# docs/IMPORTING.md carry the plain-English version)
+#
+#   Flats and dark-flats belong to the same-rig session on their OWN civil
+#   night when one exists — whether the lights came before the flats (next-
+#   morning flats) or after them (dusk flats before the session). Otherwise
+#   they belong to the MOST RECENT same-rig session before them, however far
+#   back. Flats never attach to a later night.
+#
+# "Same rig" is scope AND sensor: flats from another optical train are
+# useless. Candidates are the light sessions in this plan first, then the
+# library (across the dedupe boundary — the night's lights may already be
+# filed). Several sessions on the host night: the last-ending one hosts, the
+# others point at it. A host that already holds flats still takes the set (a
+# reshoot after a dust change is legitimate) and the plan says so; a gap over
+# ATTENTION_GAP_DAYS between the prior session and the flats is flagged for a
+# look before --apply.
+ATTENTION_GAP_DAYS = 2
 SESSION_NAME_RE = re.compile(
     r"^(?P<target>\S+) (?P<scope>\S+) (?P<sensor>\S+) (?P<date>\d{4}-\d{2}-\d{2})$"
 )
 
 
-def _is_morning_set(records: list[dict]) -> bool:
-    """True when most frames were shot before local noon (a morning-of set)."""
-    morning = sum(1 for r in records if r["ts"].hour < CIVIL_NOON_HOUR)
-    return morning * 2 > len(records)
-
-
-def host_night_order(cal_night: dt.date, morning: bool) -> list[tuple[dt.date, str]]:
-    """Candidate host nights for a flat set, best first, each with its label.
-
-    Same night first. Then the night the set was shot FOR: a morning set
-    precedes that evening's lights (+1 day, "morning-of"); an afternoon set
-    follows the previous night's lights (-1 day, "afternoon-after"). The
-    remaining direction is the last resort.
-    """
-    plus = (cal_night + dt.timedelta(days=HOST_WINDOW_DAYS), "morning-of, +1 day")
-    minus = (cal_night - dt.timedelta(days=HOST_WINDOW_DAYS), "afternoon-after, -1 day")
-    return [(cal_night, "same night")] + ([plus, minus] if morning else [minus, plus])
-
-
-def library_sessions_on(library_names: dict[str, str], rig: dict, night: dt.date) -> list[str]:
-    """Library session names for a rig (scope + sensor) dated night, sorted."""
-    out = []
+def library_sessions_by_night(library_names: dict[str, str], rig: dict) -> dict[dt.date, list[str]]:
+    """{night: [session names]} of every library session for a rig (scope + sensor)."""
+    out: dict[dt.date, list[str]] = {}
     for name in library_names:
         m = SESSION_NAME_RE.match(name)
-        if (
-            m
-            and m.group("scope") == rig["scope"]
-            and m.group("sensor") == rig["sensor"]
-            and m.group("date") == night.isoformat()
-        ):
-            out.append(name)
-    return sorted(out)
+        if m and m.group("scope") == rig["scope"] and m.group("sensor") == rig["sensor"]:
+            out.setdefault(dt.date.fromisoformat(m.group("date")), []).append(name)
+    return {night: sorted(names) for night, names in out.items()}
+
+
+def _host_night(cal_night: dt.date, candidate_nights: set[dt.date]) -> dt.date | None:
+    """The flats' own night if a session exists then; else the latest earlier night."""
+    if cal_night in candidate_nights:
+        return cal_night
+    earlier = [n for n in candidate_nights if n < cal_night]
+    return max(earlier) if earlier else None
 
 
 def host_unattached(
@@ -670,20 +665,22 @@ def host_unattached(
     library_names: dict[str, str],
     library_has_flats,
 ) -> None:
-    """Attach unattached flats/dark-flats to the nearest same-rig session.
+    """Attach unattached flats/dark-flats to the session they calibrate.
 
-    Mutates the plan in place. Each unattached set (same source, camera,
-    civil night) is offered, in host_night_order(), to:
-      * a planned light session of the same camera on that night (last-ending
-        wins, the same-night convention) — the set rides along into that
-        session's staged folder, under a Flat folder dated by the SET's night;
-      * else a library session of the same rig on that night — a new
-        calibration-only plan entry named exactly as that library session
-        (`calibration_only=True`, `host_note` says why), which intake stages
-        and preflight merges. A library session with no flats yet is preferred.
-    A planned session whose name already exists in the library counts as a
-    library host (its lights are already filed — only the flats travel).
-    Sets with no host within the window stay unattached with an updated reason.
+    Mutates the plan in place. Each unattached set (same source, camera, civil
+    night) goes to the session chosen by _host_night() over the union of:
+      * planned light sessions of the same camera on this source whose name is
+        NOT already in the library — the set rides along into that session's
+        staged folder, under a Flat folder dated by the SET's night;
+      * library sessions of the same rig — a calibration-only plan entry named
+        exactly as that library session (`calibration_only=True`), which intake
+        stages and preflight merges. A planned session whose name already
+        exists in the library counts as a library host (its lights are filed —
+        only the flats travel). On a night with several library sessions, one
+        without flats is preferred.
+    Each host records a `hosted_sets` entry (night, label, count, gap_days,
+    host_has_flats) the plan prints and decide() turns into attention lines.
+    Sets with no same-rig session on or before their night stay unattached.
 
     Args:
         plan: group_sessions() output.
@@ -692,47 +689,51 @@ def host_unattached(
         library_has_flats: callable(abs path) -> bool.
     """
     sets: dict[tuple, list[dict]] = {}
-    logs_and_others: list[dict] = []
+    others: list[dict] = []
     for rec in plan["unattached"]:
         if rec.get("kind") in ("flat", "darkflat") and rec.get("rig"):
             sets.setdefault((rec["source"], rec["cam"], rec["night"]), []).append(rec)
         else:
-            logs_and_others.append(rec)
-    plan["unattached"] = logs_and_others
+            others.append(rec)
+    plan["unattached"] = others
 
     planned_by_name = {s["name"]: s for s in plan["sessions"]}
     for (sid, cam, cal_night), records in sorted(sets.items(), key=lambda kv: kv[0]):
         rig = records[0]["rig"]
-        hosted = False
-        for night, label in host_night_order(cal_night, _is_morning_set(records)):
-            planned = [
-                s
-                for s in plan["sessions"]
-                if s["source"] == sid
+        planned_by_night: dict[dt.date, list[dict]] = {}
+        for s in plan["sessions"]:
+            if (
+                s["source"] == sid
                 and s["cam"] == cam
-                and s["night"] == night
                 and s["lights"]
                 and not s.get("calibration_only")
-            ]
-            planned = [s for s in planned if s["name"] not in library_names]
-            if planned:
-                host = max(planned, key=lambda s: max(r["ts"] for r in s["lights"]))
-                host.setdefault("hosted_sets", []).append(
-                    {"night": cal_night, "label": label, "count": len(records)}
+                and s["name"] not in library_names
+            ):
+                planned_by_night.setdefault(s["night"], []).append(s)
+        lib_by_night = library_sessions_by_night(library_names, rig)
+        night = _host_night(cal_night, set(planned_by_night) | set(lib_by_night))
+        if night is None:
+            for rec in records:
+                rec["reason"] = (
+                    f"no {rig['scope']} {rig['sensor']} light session on or before "
+                    f"{cal_night} (plan or library) to host session calibration"
                 )
-                for rec in records:
-                    rec.pop("reason", None)
-                    host["flats" if rec["kind"] == "flat" else "darkflats"].append(rec)
-                hosted = True
-                break
-            names = library_sessions_on(library_names, rig, night)
-            if not names:
-                continue
+            plan["unattached"].extend(records)
+            continue
+
+        gap = (cal_night - night).days
+        label = "same night" if gap == 0 else f"{gap} day(s) after the prior session"
+        if night in planned_by_night:
+            host = max(planned_by_night[night], key=lambda s: max(r["ts"] for r in s["lights"]))
+            has_flats = bool(host["flats"])
+        else:
+            names = lib_by_night[night]
             without = [n for n in names if not library_has_flats(library_names[n])]
             name = (without or names)[0]
-            entry = planned_by_name.get(name)
-            if entry is None or not entry.get("calibration_only"):
-                entry = planned_by_name[name] = {
+            has_flats = not without or name not in without
+            host = planned_by_name.get(name)
+            if host is None or not host.get("calibration_only"):
+                host = planned_by_name[name] = {
                     "source": sid,
                     "cam": cam,
                     "night": night,
@@ -749,20 +750,19 @@ def host_unattached(
                     "hosted_sets": [],
                     "date_dir_mismatches": 0,
                 }
-                plan["sessions"].append(entry)
-            entry["hosted_sets"].append({"night": cal_night, "label": label, "count": len(records)})
-            for rec in records:
-                rec.pop("reason", None)
-                entry["flats" if rec["kind"] == "flat" else "darkflats"].append(rec)
-            hosted = True
-            break
-        if not hosted:
-            for rec in records:
-                rec["reason"] = (
-                    f"no same-rig light session within ±{HOST_WINDOW_DAYS} day of {cal_night} "
-                    f"(plan or library) to host session calibration"
-                )
-            plan["unattached"].extend(records)
+                plan["sessions"].append(host)
+        host.setdefault("hosted_sets", []).append(
+            {
+                "night": cal_night,
+                "label": label,
+                "count": len(records),
+                "gap_days": gap,
+                "host_has_flats": has_flats,
+            }
+        )
+        for rec in records:
+            rec.pop("reason", None)
+            host["flats" if rec["kind"] == "flat" else "darkflats"].append(rec)
     plan["sessions"].sort(key=lambda s: (s["source"], s["night"], s["name"]))
 
 

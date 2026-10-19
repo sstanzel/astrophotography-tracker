@@ -1065,7 +1065,13 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                     }
                     plan["sessions"].append(extra)
                 extra["hosted_sets"].append(
-                    {"night": sess["night"], "label": "same night", "count": len(missing)}
+                    {
+                        "night": sess["night"],
+                        "label": "same night",
+                        "count": len(missing),
+                        "gap_days": 0,
+                        "host_has_flats": bool(present),
+                    }
                 )
                 for r in missing:
                     extra["flats" if r["kind"] == "flat" else "darkflats"].append(r)
@@ -1145,6 +1151,28 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                             f"already in {name} (library dates it {alt_night}) — "
                             f"staging/filing this would duplicate that night"
                         )
+
+    # Hosted-flat flags, only for sets that will actually be copied: a set
+    # already in the host's Flat folders (every file 'already') needs no look.
+    for sess in plan["sessions"]:
+        if not any(f["decision"] == "copy" for f in sess.get("files", [])):
+            continue
+        for h in sess.get("hosted_sets", []):
+            if h["gap_days"] > intake_scan.ATTENTION_GAP_DAYS:
+                attention.append(
+                    f"{sess['name']}: hosts {h['count']} flats/dark-flats shot {h['night']}, "
+                    f"{h['gap_days']} days after this session — check they belong here"
+                )
+            if h["host_has_flats"] and h["gap_days"] == 0:
+                attention.append(
+                    f"{sess['name']}: the rest of its {h['night']} flat set merges into the "
+                    f"Flat folder already there"
+                )
+            elif h["host_has_flats"]:
+                attention.append(
+                    f"{sess['name']}: already has flats; the {h['night']} set is filed beside "
+                    f"them as a second Flat folder"
+                )
 
     # Reconciliation: every ledger row's copy must still exist somewhere.
     missing_by_session: dict[str, int] = {}
@@ -1260,8 +1288,10 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
                 f"{sess['rig']['scope']} + {sess['rig']['sensor']} ({sess['rule']})"
             )
             for h in sess.get("hosted_sets", []):
+                extra = "; host already has flats" if h["host_has_flats"] else ""
                 print(
-                    f"      hosts      {h['count']} flats/dark-flats shot {h['night']} ({h['label']})"
+                    f"      hosts      {h['count']} flats/dark-flats shot {h['night']} "
+                    f"({h['label']}{extra})"
                 )
             by_group: dict[tuple[str, str], list[dict]] = {}
             for f in sess["files"]:

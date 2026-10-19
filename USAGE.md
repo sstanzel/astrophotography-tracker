@@ -100,21 +100,32 @@ python3 intake.py --reimport          # re-offer copies that vanished (deleted s
 python3 intake.py --show-config       # parsed sources, rig table, resolved paths
 ```
 
-**Flats always find their session (2026-10-19).** Flats and dark-flats
-attach to a light session on their own civil night; when that night has no
-lights (a flat day, flats shot the next afternoon, flats before dusk), intake
-hosts them on the nearest same-rig session within ±1 day — a morning set
-prefers the night that follows, an afternoon set the night before — looking
-at the sessions in the plan first, then at the library. A library host gets a
-*calibration-only* plan entry named exactly as that session (`flats for an
-EXISTING library session`): intake stages the Flat folder under the host's
-name, dated by the set's own night (or reusing the host's hand-named Flat
-folder for that night), and `preflight.py --apply` **merges** it into the
-library session (`MERGED`), file by file when the folder is already there.
-The same path catches an already-filed session whose flats never made it
-into the library (`… not filed → offered below`); files already present are
-reported `already` and never copied. Only sets with no same-rig session
-within a day stay `unattached`.
+**Where flats go (decided 2026-10-19).** Flats and dark-flats belong to the
+same-rig session on their *own civil night* when one exists — whether the
+lights came before the flats (next-morning flats) or after them (dusk flats
+taken before the session). Otherwise they belong to the **most recent
+same-rig session before them**, however far back: next-afternoon flats, flats
+a day later, a flat day after a cloudy night — all go to the last session
+that rig shot. Flats never attach to a later night. "Same rig" is scope *and*
+sensor; flats from another optical train are never offered. Intake looks at
+the sessions in the plan first, then at the library (the night's lights may
+already be filed). Two things are flagged rather than refused: a host that
+already holds flats still takes the set as a second Flat folder (a reshoot
+after a dust change is legitimate), and a gap of more than two days between
+the prior session and the flats gets an attention line — look before
+`--apply`. Several sessions on the host night: the last-ending one hosts, the
+others point at it (the same-night convention).
+
+Mechanically, a library host gets a *calibration-only* plan entry named
+exactly as that session (`flats for an EXISTING library session`): intake
+stages the Flat folder under the host's name, dated by the set's own night
+(or reusing the host's hand-named Flat folder for that night), and
+`preflight.py --apply` **merges** it into the library session (`MERGED`),
+file by file when the folder is already there. The same path catches an
+already-filed session whose flats never made it into the library (`… not
+filed → offered below`); files already present report `already` and are
+never copied. Only sets with no same-rig session on or before their night
+stay `unattached`.
 
 When equipment changes (camera moves to another scope, a rig's `adjacent`
 role ends): **close out, don't edit** — add `to = <last CIVIL night in the

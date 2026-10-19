@@ -251,12 +251,17 @@ tool-side artifact.
 ## Unattached session calibration: offer a host across the dedupe boundary
 
 **Status:** done · 2026-10-19 — `intake_scan.host_unattached()` hosts each
-unattached flat set on the nearest same-rig session within ±1 day (plan
-first, then library; direction by time of day), a library host becomes a
-calibration-only plan entry staged under its name, and `preflight.py`
-merges it (`MERGED`, file by file into an existing Flat folder). Also splits
-unfiled flats off `already in library` sessions. Sets with no session in the
-window stay unattached. (Was: idea · 2026-10-16.)
+unattached flat set on the same-rig session of its own civil night, else the
+most recent prior same-rig session however far back, never a later night
+(plan first, then library). A library host becomes a calibration-only plan
+entry staged under its name, and `preflight.py` merges it (`MERGED`, file by
+file into an existing Flat folder). Also splits unfiled flats off `already in
+library` sessions. A host with flats already is flagged, a gap > 2 days gets
+an attention line. Rule in plain English: docs/IMPORTING.md "Where flats go".
+**Correction to the 2026-07-24 design note above:** "morning-of joins
+morning-after" was wrong — Steve never shoots flats for a session that
+follows except on the same night (dusk flats); a morning set with no lights
+the night before goes BACK to the prior session. (Was: idea · 2026-10-16.)
 
 The plan's `unattached` block (910 items on 2026-10-16) is flats/dark-flats
 whose civil night has no light session *in the plan* — usually because the
