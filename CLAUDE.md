@@ -161,8 +161,16 @@ Key files in `_organization/tracker/`:
 - `internal/populate_notes.py`, `sweep.py` (was `clean_processing.py`),
   `internal/validate.py`, `audit.py` (was `scrub.py`) — notes / cleanup / validation /
   deep Data Health audit.
-- **Action log (added 2026-07-12):** the five mutating scripts (`intake`, `preflight`,
-  `catalog`, `promote`, `sweep`) append every `--apply`
+- `redate.py` (added 2026-10-19) — renames a session the audit flags
+  `NIGHT_OF_DATE` (hand-filed with the morning's date) to its night-of date:
+  folder + notes/Results/.pxiproject/dated exports, blanks `[sky]`/`[weather]`
+  for refresh to refill, rewrites other sessions' hand `flats =` pointers,
+  updates the `tracker.db` row in place. Preview default, `--apply`, `--all`,
+  `--sweep` (empties PI scratch first; refused while a keeper isn't in Results).
+  Refuses when the corrected name already exists (a hand duplicate — e.g. the
+  two M 36 2026-02-06/07 folders hold the same 55 frames with different culls).
+- **Action log (added 2026-07-12):** the six mutating scripts (`intake`, `preflight`,
+  `catalog`, `promote`, `sweep`, `redate`) append every `--apply`
   action (move/rename/copy/delete, full paths) to `_organization/dev/actions.log`
   via `astro_config.log_actions()` — append-only, tiny, previews write nothing.
   Printed output uses `→` (never ASCII `->`, which sheds stray empty files if a

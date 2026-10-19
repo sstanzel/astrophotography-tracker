@@ -449,6 +449,32 @@ filing pass, on the initial scan of a new library, or a couple of times a
 season. Every check — both surfaces — is cataloged with severities and
 remedies in **docs/CHECKS.md**. Exit code 1 when any error-severity finding exists.
 
+## Fixing a session dated by the morning (redate)
+
+```bash
+python3 redate.py                                   # list every NIGHT_OF_DATE session (preview)
+python3 redate.py "M_63 HAC125DX ASI585MCPro 2026-06-06"           # preview one
+python3 redate.py "M_63 HAC125DX ASI585MCPro 2026-06-06" --sweep --apply   # fix it
+python3 redate.py --all --apply                     # fix every one the audit lists
+python3 refresh.py                                  # then: re-scan, refill the notes
+```
+
+Sessions hand-filed before the civil-night rule (2026-07-24) can carry the
+*morning's* date when every light was shot after midnight; the audit flags
+them `NIGHT_OF_DATE`. `redate.py` renames one or all of them to the night-of
+date: the folder, its notes/Results/.pxiproject and any dated export inside
+Results (Flat folders keep their own shoot date), blanks the date-derived
+`[sky]`/`[weather]` values so the next refresh recomputes them, rewrites any
+other session's hand `flats =` pointer to the old name, and updates the
+`tracker.db` row in place (same session_id — no vanished row, no `forget.py`).
+The new date is the lights' modal civil night from `tracker.db`, cross-checked
+against the frame names on disk. A session is **refused**, untouched, when its
+`PI Process/`/`PI Magic/` hold files (their manifests embed the old path — add
+`--sweep`, which empties them only once every keeper is in Results), when the
+corrected name already exists on disk or in the DB (a hand-made duplicate —
+merge by hand first), or when disk and DB disagree. Every `--apply` action
+lands in the action log.
+
 ## Recording publishes & prints
 
 No script — append a block to the session's or integration's `notes.toml` /
@@ -483,6 +509,7 @@ Commands at the tracker root — the ones you run:
 | `promote.py` | Copy keepers into `Results/` | `--apply`, `--only` |
 | `sweep.py` | Empty PI scratch folders (keeper-safe) | `--apply`, `--only`, `--promote` |
 | `audit.py` | Deep Data Health audit (consistency anomalies; see docs/CHECKS.md) | `--summary`, `--no-fs`, `--db` |
+| `redate.py` | Rename morning-dated sessions (audit `NIGHT_OF_DATE`) to their night-of date; fixes notes, pointers and the DB row | `--all`, `--sweep`, `--apply`, `--db` |
 | `bootstrap.py` | Fresh start: stamp out the `_organization/` skeleton | `--dry-run` |
 
 Machinery in `internal/` — chained by refresh or imported; run directly only when debugging:
