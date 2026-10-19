@@ -322,9 +322,11 @@ def check_session(
         dest = reg_targets[lookup_tok]
         infos.append(f"destination: {dest}/ (created from the registry){suffix_note}")
     else:
+        catalog_number = lookup_tok.replace("_", " ")
         errors.append(
-            f"target token {lookup_tok!r} matches neither a library "
-            f"target folder nor a registry entry"
+            f"target token {lookup_tok!r} matches neither a library target folder nor a "
+            f'registry entry — create the folder "{catalog_number} <common name>" in '
+            f"{astro_config.org_path('target folders')}/ and re-run"
         )
 
     # -- registry vocabularies ----------------------------------------------

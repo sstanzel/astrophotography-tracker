@@ -13,8 +13,14 @@ RIG = {
     "from": None,
     "to": None,
 }
-ADJ_RIG = {**RIG, "source": "mele", "camera": "QHYminiCam8M", "scope": "Redcat51",
-           "sensor": "minicam8", "adjacent": True}
+ADJ_RIG = {
+    **RIG,
+    "source": "mele",
+    "camera": "QHYminiCam8M",
+    "scope": "Redcat51",
+    "sensor": "minicam8",
+    "adjacent": True,
+}
 RIGS = [RIG, ADJ_RIG]
 
 
@@ -47,7 +53,9 @@ NIGHT = dt.datetime(2026, 7, 8, 22, 0)
 
 
 def test_group_sessions_one_target_night_makes_one_session():
-    scans = {"air": scan_of([rec("light", "M 5", NIGHT), rec("light", "M 5", NIGHT.replace(hour=23))])}
+    scans = {
+        "air": scan_of([rec("light", "M 5", NIGHT), rec("light", "M 5", NIGHT.replace(hour=23))])
+    }
 
     plan = group_sessions(scans, RIGS)
 
@@ -59,10 +67,14 @@ def test_group_sessions_one_target_night_makes_one_session():
 
 
 def test_group_sessions_after_midnight_lights_join_the_same_night():
-    scans = {"air": scan_of([
-        rec("light", "M 5", NIGHT),
-        rec("light", "M 5", dt.datetime(2026, 7, 9, 1, 30)),
-    ])}
+    scans = {
+        "air": scan_of(
+            [
+                rec("light", "M 5", NIGHT),
+                rec("light", "M 5", dt.datetime(2026, 7, 9, 1, 30)),
+            ]
+        )
+    }
 
     plan = group_sessions(scans, RIGS)
 
@@ -71,11 +83,15 @@ def test_group_sessions_after_midnight_lights_join_the_same_night():
 
 
 def test_group_sessions_flats_attach_to_last_ending_session():
-    scans = {"air": scan_of([
-        rec("light", "M 5", NIGHT),                                # ends first
-        rec("light", "M 13", dt.datetime(2026, 7, 9, 3, 0)),        # last-ending
-        rec("flat", "", dt.datetime(2026, 7, 9, 7, 0), exp="0.108", unit="s"),
-    ])}
+    scans = {
+        "air": scan_of(
+            [
+                rec("light", "M 5", NIGHT),  # ends first
+                rec("light", "M 13", dt.datetime(2026, 7, 9, 3, 0)),  # last-ending
+                rec("flat", "", dt.datetime(2026, 7, 9, 7, 0), exp="0.108", unit="s"),
+            ]
+        )
+    }
 
     plan = group_sessions(scans, RIGS)
 
@@ -85,12 +101,16 @@ def test_group_sessions_flats_attach_to_last_ending_session():
 
 
 def test_group_sessions_dark_at_flat_exposure_becomes_darkflat():
-    scans = {"air": scan_of([
-        rec("light", "M 5", NIGHT),
-        rec("flat", "", NIGHT.replace(hour=19), exp="108.3", unit="ms"),
-        rec("dark", "", NIGHT.replace(hour=20), exp="108.3", unit="ms"),
-        rec("dark", "", NIGHT.replace(hour=21), exp="300.0", unit="s"),
-    ])}
+    scans = {
+        "air": scan_of(
+            [
+                rec("light", "M 5", NIGHT),
+                rec("flat", "", NIGHT.replace(hour=19), exp="108.3", unit="ms"),
+                rec("dark", "", NIGHT.replace(hour=20), exp="108.3", unit="ms"),
+                rec("dark", "", NIGHT.replace(hour=21), exp="300.0", unit="s"),
+            ]
+        )
+    }
 
     plan = group_sessions(scans, RIGS)
 
@@ -110,10 +130,14 @@ def test_group_sessions_adjacent_rig_appends_suffix():
 
 def test_group_sessions_target_spelling_variants_merge():
     # "M 12" and "M_12" normalize to the same session — never two folders.
-    scans = {"air": scan_of([
-        rec("light", "M 12", NIGHT),
-        rec("light", "M_12", NIGHT.replace(hour=23)),
-    ])}
+    scans = {
+        "air": scan_of(
+            [
+                rec("light", "M 12", NIGHT),
+                rec("light", "M_12", NIGHT.replace(hour=23)),
+            ]
+        )
+    }
 
     plan = group_sessions(scans, RIGS)
 
@@ -159,10 +183,14 @@ def test_group_sessions_flats_without_lights_unattached():
 
 
 def test_group_sessions_night_filter_counts_filtered_out():
-    scans = {"air": scan_of([
-        rec("light", "M 5", NIGHT),
-        rec("light", "M 5", dt.datetime(2026, 6, 1, 22, 0)),
-    ])}
+    scans = {
+        "air": scan_of(
+            [
+                rec("light", "M 5", NIGHT),
+                rec("light", "M 5", dt.datetime(2026, 6, 1, 22, 0)),
+            ]
+        )
+    }
 
     plan = group_sessions(scans, RIGS, since=dt.date(2026, 7, 1))
 
@@ -177,10 +205,12 @@ def test_group_sessions_logs_attach_to_nights_last_session():
         {"relpath": "log/PHD2_GuideLog_2026-07-09_013000.txt", "size": 10, "mtime_ns": 0},
         {"relpath": "log/Autorun_Log_2026-01-01_010101.txt", "size": 10, "mtime_ns": 0},
     ]
-    scans = {"air": scan_of(
-        [rec("light", "M 5", NIGHT), rec("light", "M 13", dt.datetime(2026, 7, 9, 2, 0))],
-        logs,
-    )}
+    scans = {
+        "air": scan_of(
+            [rec("light", "M 5", NIGHT), rec("light", "M 13", dt.datetime(2026, 7, 9, 2, 0))],
+            logs,
+        )
+    }
 
     plan = group_sessions(scans, RIGS)
 
@@ -291,3 +321,31 @@ def test_calibration_sets_without_rigs_omits_destination():
 
     assert sets[0]["destination"] is None
     assert "_temps" not in sets[0] and "_raw" not in sets[0]
+
+
+def test_registry_folder_hint_names_the_folder_to_create():
+    from intake import registry_folder_hint
+
+    hint = registry_folder_hint("IC_5146")
+
+    assert '"IC 5146 <common name>"' in hint and "target folders" in hint and "re-run" in hint
+
+
+def test_projected_preflight_missing_target_tells_the_user_what_to_do():
+    from intake import projected_preflight
+
+    sess = {
+        "name": "IC_5146 Pleiades111 PoseidonCPro 2026-10-11",
+        "rig": {"scope": "Pleiades111", "sensor": "PoseidonCPro"},
+    }
+    vocab = {
+        "targets": {"IC_5148": "IC 5148 x"},
+        "scopes": {"Pleiades111"},
+        "sensors": {"PoseidonCPro"},
+        "combos": {"Pleiades111_PoseidonCPro"},
+    }
+
+    verdict, reasons = projected_preflight(sess, vocab, set())
+
+    assert verdict == "fail"
+    assert "did you mean 'IC_5148'" in reasons[0] and '"IC 5146 <common name>"' in reasons[0]
