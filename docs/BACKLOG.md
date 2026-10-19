@@ -46,7 +46,9 @@ skip archived rows in the walk (--audit still checks everything).
 
 ## Mono flat days: filter-aware flats + bidirectional nearest (minicam8)
 
-**Status:** designed · 2026-07-24
+**Status:** designed · 2026-07-24 · *placement half shipped 2026-10-19* (the
+±1-day host rule, see "Unattached session calibration" below); the
+`resolve_flats()` filter-awareness and bidirectional-nearest halves remain.
 
 Motivating case: `Mele2_data/NINA/Redcat51_minicam8/2026-07-11/` — a full-wheel
 flat day with no light session that night for the rig. `FLAT/` = 33×7 filters
@@ -248,7 +250,13 @@ tool-side artifact.
 
 ## Unattached session calibration: offer a host across the dedupe boundary
 
-**Status:** idea · 2026-10-16
+**Status:** done · 2026-10-19 — `intake_scan.host_unattached()` hosts each
+unattached flat set on the nearest same-rig session within ±1 day (plan
+first, then library; direction by time of day), a library host becomes a
+calibration-only plan entry staged under its name, and `preflight.py`
+merges it (`MERGED`, file by file into an existing Flat folder). Also splits
+unfiled flats off `already in library` sessions. Sets with no session in the
+window stay unattached. (Was: idea · 2026-10-16.)
 
 The plan's `unattached` block (910 items on 2026-10-16) is flats/dark-flats
 whose civil night has no light session *in the plan* — usually because the

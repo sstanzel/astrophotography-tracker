@@ -28,6 +28,7 @@ import argparse
 import datetime as dt
 import hashlib
 import os
+import re
 import shutil
 import sys
 import tomllib
@@ -43,13 +44,13 @@ import intake_scan  # noqa: E402
 
 from intake_scan import (  # noqa: E402
     calibration_sets,
-    flat_folder_name,
+    flat_folder_name,  # noqa: F401  (re-exported for tests and callers)
+    flat_groups,
     group_sessions,
+    host_unattached,
     resolve_rig,  # noqa: F401  (re-exported for tests and callers)
     rig_is_dated,
     LIGHT_SUBDIR,
-    FLAT_SUBDIR,
-    DARKFLAT_SUBDIR,
     LOG_SUBDIR,
 )
 
@@ -767,14 +768,73 @@ def copy_verified(src: str, dest: str, hash_name: str) -> tuple[str, str | None]
 # Plan decisions (shared by the plan display and --apply)
 # ==========================================================================
 def _session_groups(session: dict) -> list[tuple[str, list[dict], str]]:
-    """(label, records, dest subdir) for each mapping group of a session."""
-    flat_dir = flat_folder_name(session["rig"], session["night"])
-    return [
-        ("lights", session["lights"], LIGHT_SUBDIR),
-        ("flats", session["flats"], f"{flat_dir}/{FLAT_SUBDIR}"),
-        ("dark flats", session["darkflats"], f"{flat_dir}/{DARKFLAT_SUBDIR}"),
-        ("logs", session["logs"], LOG_SUBDIR),
-    ]
+    """(label, records, dest subdir) for each mapping group of a session.
+
+    Flats and dark-flats group by the night they were shot, so a session
+    hosting a neighbouring night's set gets a second, correctly dated
+    Flat folder.
+    """
+    groups = flat_groups(session)
+    if session.get("calibration_only"):
+        # A hand-filed set for the same night may already exist under a
+        # variant name (e.g. "Flat RASA8_ASI2600MCAir 2026-04-19"): stage into
+        # that exact name so preflight merges files into it, not beside it.
+        existing = existing_flat_folders(session["library_path"])
+        renamed = []
+        for label, records, dest_sub in groups:
+            folder, sub = dest_sub.split("/", 1)
+            night = folder.rsplit(" ", 1)[-1]
+            folder = existing.get(night, folder)
+            renamed.append((label, records, f"{folder}/{sub}"))
+        groups = renamed
+    return (
+        [("lights", session["lights"], LIGHT_SUBDIR)]
+        + groups
+        + [("logs", session["logs"], LOG_SUBDIR)]
+    )
+
+
+def existing_flat_folders(session_path: str) -> dict[str, str]:
+    """{night date: Flat folder name} for the Flat folders a library session holds."""
+    out: dict[str, str] = {}
+    try:
+        entries = os.listdir(session_path)
+    except OSError:
+        return out
+    for e in sorted(entries):
+        if _is_flat_folder(e):
+            m = re.search(r"\d{4}-\d{2}-\d{2}", e)
+            if m:
+                out.setdefault(m.group(0), e)
+    return out
+
+
+def library_has_flats(session_path: str) -> bool:
+    """True when a library session folder holds any Flat folder."""
+    try:
+        entries = os.listdir(session_path)
+    except OSError:
+        return False
+    return any(_is_flat_folder(e) for e in entries)
+
+
+def _is_flat_folder(name: str) -> bool:
+    return name.startswith("Flat ") or name.endswith(" Flat")
+
+
+def library_flat_basenames(session_path: str) -> set[str]:
+    """Every file name under a library session's Flat folders (hand-filed sets included)."""
+    names: set[str] = set()
+    try:
+        entries = os.listdir(session_path)
+    except OSError:
+        return names
+    for e in entries:
+        if not _is_flat_folder(e):
+            continue
+        for _root, _dirs, files in os.walk(os.path.join(session_path, e)):
+            names.update(f for f in files if not f.startswith("._"))
+    return names
 
 
 def _filed_path(lib_index: dict, session_name: str, dest_relpath: str) -> str | None:
@@ -785,6 +845,73 @@ def _filed_path(lib_index: dict, session_name: str, dest_relpath: str) -> str | 
         return None
     inner = dest_relpath.split("/", 1)
     return os.path.join(lib_session, inner[1]) if len(inner) == 2 else None
+
+
+def _decide_files(
+    sess: dict,
+    staging: str,
+    known: dict,
+    lib_index: dict,
+    args,
+    attention: list[str],
+    already_in_library: set[str],
+) -> tuple[int, int]:
+    """Attach a copy decision to every file of one planned session.
+
+    Returns:
+        (gone_held, gone_reimport): counts of previously-imported files whose
+        copy has vanished — aggregated to one attention line by the caller.
+    """
+    # Vanished-copy notes aggregate to ONE attention line per session:
+    # a renamed/deleted staging folder is one event, not N file problems,
+    # and per-file lines would drown the --reimport guidance in pages.
+    gone_held = gone_reimport = 0
+    for label, records, dest_sub in _session_groups(sess):
+        for rec in records:
+            base = os.path.basename(rec["relpath"])
+            dest_rel = f"{sess['name']}/{dest_sub}/{base}"
+            dest_abs = os.path.join(staging, dest_rel)
+            row = known.get(rec["relpath"])
+            decision, note = "copy", ""
+            if base in already_in_library:
+                decision, note = "already", "already in the library session"
+            elif row and (row["size"], row["mtime_ns"]) == (rec["size"], rec["mtime_ns"]):
+                filed = _filed_path(lib_index, row["session"], row["dest_relpath"])
+                if os.path.exists(os.path.join(staging, row["dest_relpath"])):
+                    decision = "skip"
+                elif filed and os.path.exists(filed):
+                    decision, note = "skip", "filed"
+                elif args.reimport:
+                    note = "reimport — previous copy vanished"
+                    gone_reimport += 1
+                else:
+                    decision = "hold"
+                    note = "previously imported (run %d) but the copy is gone" % row["run_id"]
+                    gone_held += 1
+            elif row:
+                if os.path.exists(dest_abs):
+                    decision, note = "hold", "changed at source AND destination occupied"
+                else:
+                    note = f"changed at source since run {row['run_id']}"
+            elif os.path.exists(dest_abs):
+                decision = "hold"
+                note = "destination exists but is not in the ledger — never overwritten"
+            if (
+                note
+                and decision not in ("skip", "already")
+                and not note.startswith(("previously imported", "reimport —"))
+            ):
+                attention.append(f"{sess['name']}: {base} — {note}")
+            sess["files"].append(
+                {
+                    "rec": rec,
+                    "label": label,
+                    "dest_rel": dest_rel,
+                    "decision": decision,
+                    "note": note,
+                }
+            )
+    return gone_held, gone_reimport
 
 
 def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
@@ -810,6 +937,7 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
     since = dt.date.fromisoformat(args.since) if args.since else None
     nights = {dt.date.fromisoformat(n) for n in args.night} if args.night else None
     plan = group_sessions(scans, cfg["rigs"], since=since, nights=nights)
+    host_unattached(plan, lib_index["names"], library_has_flats)
 
     attention: list[str] = []
     for sid, scan in sorted(scans.items()):
@@ -818,11 +946,34 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
     known_by_source = {sid: intake_ledger.known_files(con, sid) for sid in scans}
 
     gone_sessions: set[str] = set()  # already carry a missing-from-staging line
-    for sess in plan["sessions"]:
+    index = 0
+    while index < len(plan["sessions"]):  # calibration-only entries may be appended mid-loop
+        sess = plan["sessions"][index]
+        index += 1
         sess["files"] = []
         sess["status_note"] = ""
         if ignore_match(cfg["ignores"], sess):
             sess["status"] = "ignored"
+            continue
+
+        if sess.get("calibration_only"):
+            # Flats for a session already filed in the library: staged under
+            # the host's name, merged by preflight. A file whose name is
+            # already in the host's Flat folders is 'already' (hand-filed).
+            sess["status"] = "new"
+            n = sum(h["count"] for h in sess["hosted_sets"])
+            sess["status_note"] = (
+                f"{n} flats/dark-flats → existing library session (preflight merges)"
+            )
+            _decide_files(
+                sess,
+                staging,
+                known_by_source[sess["source"]],
+                lib_index,
+                args,
+                attention,
+                library_flat_basenames(sess["library_path"]),
+            )
             continue
 
         existing = lib_index["names"].get(sess["name"])
@@ -879,56 +1030,56 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                 # Hand-filed before intake existed; its logs stay at the
                 # import area — intake never writes into the library.
                 sess["status_note"] += f" · {len(sess['logs'])} log(s) stay at source"
+            # Flats that rode along with an already-filed session but are not
+            # in its library folder (hand-filed without them, or shot later):
+            # split them off into a calibration-only entry preflight merges.
+            present = library_flat_basenames(existing)
+            missing = [
+                r
+                for r in sess["flats"] + sess["darkflats"]
+                if os.path.basename(r["relpath"]) not in present
+            ]
+            if missing:
+                lib_name = os.path.basename(existing)
+                extra = next(
+                    (
+                        e
+                        for e in plan["sessions"]
+                        if e.get("calibration_only") and e["name"] == lib_name
+                    ),
+                    None,
+                )
+                if extra is None:
+                    extra = {
+                        **{k: sess[k] for k in ("source", "cam", "night", "rig", "rule")},
+                        "target_token": sess["target_token"],
+                        "name": lib_name,
+                        "lights": [],
+                        "flats": [],
+                        "darkflats": [],
+                        "logs": [],
+                        "calibration_only": True,
+                        "library_path": existing,
+                        "hosted_sets": [],
+                        "date_dir_mismatches": 0,
+                    }
+                    plan["sessions"].append(extra)
+                extra["hosted_sets"].append(
+                    {"night": sess["night"], "label": "same night", "count": len(missing)}
+                )
+                for r in missing:
+                    extra["flats" if r["kind"] == "flat" else "darkflats"].append(r)
+                sess["flats"] = [r for r in sess["flats"] if r not in missing]
+                sess["darkflats"] = [r for r in sess["darkflats"] if r not in missing]
+                sess[
+                    "status_note"
+                ] += f" · {len(missing)} flats/dark-flats not filed → offered below"
             continue
 
         sess["status"] = "new"
-        known = known_by_source[sess["source"]]
-        # Vanished-copy notes aggregate to ONE attention line per session:
-        # a renamed/deleted staging folder is one event, not N file problems,
-        # and per-file lines would drown the --reimport guidance in pages.
-        gone_held = gone_reimport = 0
-        for label, records, dest_sub in _session_groups(sess):
-            for rec in records:
-                dest_rel = f"{sess['name']}/{dest_sub}/{os.path.basename(rec['relpath'])}"
-                dest_abs = os.path.join(staging, dest_rel)
-                row = known.get(rec["relpath"])
-                decision, note = "copy", ""
-                if row and (row["size"], row["mtime_ns"]) == (rec["size"], rec["mtime_ns"]):
-                    filed = _filed_path(lib_index, row["session"], row["dest_relpath"])
-                    if os.path.exists(os.path.join(staging, row["dest_relpath"])):
-                        decision = "skip"
-                    elif filed and os.path.exists(filed):
-                        decision, note = "skip", "filed"
-                    elif args.reimport:
-                        note = "reimport — previous copy vanished"
-                        gone_reimport += 1
-                    else:
-                        decision = "hold"
-                        note = "previously imported (run %d) but the copy is gone" % row["run_id"]
-                        gone_held += 1
-                elif row:
-                    if os.path.exists(dest_abs):
-                        decision, note = "hold", "changed at source AND destination occupied"
-                    else:
-                        note = f"changed at source since run {row['run_id']}"
-                elif os.path.exists(dest_abs):
-                    decision = "hold"
-                    note = "destination exists but is not in the ledger — never overwritten"
-                if (
-                    note
-                    and decision != "skip"
-                    and not note.startswith(("previously imported", "reimport —"))
-                ):
-                    attention.append(f"{sess['name']}: {os.path.basename(rec['relpath'])} — {note}")
-                sess["files"].append(
-                    {
-                        "rec": rec,
-                        "label": label,
-                        "dest_rel": dest_rel,
-                        "decision": decision,
-                        "note": note,
-                    }
-                )
+        gone_held, gone_reimport = _decide_files(
+            sess, staging, known_by_source[sess["source"]], lib_index, args, attention, set()
+        )
 
         if overlap_hold:
             # Some (not all) of this session's lights already sit in a
@@ -1073,7 +1224,7 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
                 print(f"  {sess['name']:<52} ignored (config)")
                 continue
 
-            counts = {"copy": 0, "skip": 0, "hold": 0}
+            counts = {"copy": 0, "skip": 0, "hold": 0, "already": 0}
             for f in sess["files"]:
                 counts[f["decision"]] += 1
                 is_science = f["label"] != "logs"
@@ -1086,20 +1237,32 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
                 elif is_science:
                     n_skip += f["decision"] == "skip"
                     n_hold += f["decision"] == "hold"
+                    n_already += f["decision"] == "already"
             if counts["copy"] == 0:
                 if counts["hold"]:
                     status = sess["status_note"] or "held — see attention"
+                elif counts["already"] and not counts["skip"]:
+                    status = "flats already in the library session — nothing to copy"
                 else:
                     status = "nothing to copy — all files already imported"
                 print(f"  {sess['name']:<52} {status}")
                 continue
 
             new_sessions += 1
-            print(f"\n  {sess['name']}    new session folder")
+            if sess.get("calibration_only"):
+                print(
+                    f"\n  {sess['name']}    flats for an EXISTING library session (preflight merges)"
+                )
+            else:
+                print(f"\n  {sess['name']}    new session folder")
             print(
                 f"      rig        {sess['cam']} on {sid} → "
                 f"{sess['rig']['scope']} + {sess['rig']['sensor']} ({sess['rule']})"
             )
+            for h in sess.get("hosted_sets", []):
+                print(
+                    f"      hosts      {h['count']} flats/dark-flats shot {h['night']} ({h['label']})"
+                )
             by_group: dict[tuple[str, str], list[dict]] = {}
             for f in sess["files"]:
                 if f["decision"] != "copy":
@@ -1116,6 +1279,11 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
                 print(
                     f"      held       {counts['hold']:,} file(s) need a decision — see attention"
                 )
+            if counts["already"]:
+                print(f"      already    {counts['already']:,} file(s) in the library session")
+            if sess.get("calibration_only"):
+                print("      preflight  merges the Flat folder(s) into the library session")
+                continue
             stamps = f"{sess['name']} notes.toml"
             if settings["pxiproject_template"]:
                 stamps += f" · {sess['name']}.pxiproject (from template)"
@@ -1425,6 +1593,9 @@ def run_apply(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             f"copy {copied_here} file(s) ({_gb(size)}) '{source['path']}' → '{sdir}' "
             f"(ledger run {run_id})"
         )
+        if sess.get("calibration_only"):
+            print("      staged for merge — preflight --apply moves the Flat folder(s) in")
+            continue
         log_lines.extend(stamp_session(staging, sess["name"], cfg["settings"]))
         print(f"      {_real_preflight_verdict(staging, sess['name'], ctx['vocab'])}")
 

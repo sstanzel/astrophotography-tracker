@@ -139,7 +139,14 @@ Key files in `_organization/tracker/`:
   under and `[[source]]` paths are relative to it; a missing root stops every
   command with a renamed-vs-unmounted diagnosis, and any top-level folder there
   that no source covers is listed as *unconfigured* and blocks `--apply`
-  (opt out per folder via `ignore_root_folders`). Template:
+  (opt out per folder via `ignore_root_folders`). **Hosted flats
+  (2026-10-19):** flats/dark-flats with no light session on their civil night
+  are hosted on the nearest same-rig session within ±1 day (plan first, then
+  library; morning sets → the night after, afternoon sets → the night before);
+  a library host becomes a calibration-only plan entry staged under the host's
+  name and merged by `preflight.py --apply` (`MERGED`, file by file into an
+  existing Flat folder). Unfiled flats of `already in library` sessions take
+  the same path; present files report `already`. Template:
   `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 136).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
