@@ -90,11 +90,17 @@ is your review shelf: data can sit there for a week while you decide.
 
 One config file per concern, all under `_organization/`:
 
-- `intake.toml` — the devices: `[[source]]` dump roots, `[[rig]]`
-  camera→scope+sensor mappings (with dated history for equipment swaps),
-  `[[ignore]]` never-imports, and the `[intake]` settings (staging, ledger,
+- `intake.toml` — the devices: `[intake] import_root` (the one folder all
+  the dumps live under; declared once so a rename is a one-line edit),
+  `[[source]]` dump folders relative to it, `[[rig]]` camera→scope+sensor
+  mappings (with dated history for equipment swaps), `[[ignore]]`
+  never-imports, and the other `[intake]` settings (staging, ledger,
   timezone — only card-dump mtimes use the timezone; filename stamps are
-  device-local everywhere).
+  device-local everywhere). A top-level folder under the root that no
+  source covers (a new device's dump, say) is reported as *unconfigured*
+  and blocks `--apply` until you add a `[[source]]` or list it in
+  `ignore_root_folders` — intake never scans it, so it would otherwise be
+  silently at risk when you clear the import area by hand.
 - `tracker/config.toml` — the libraries: where Stream and Peak are mounted,
   plus the mirror folder.
 - The registry folders (`target folders/`, `scope_values/`, …) — the

@@ -155,16 +155,31 @@ def test_load_intake_config_two_open_ended_rejected(intake_toml):
 # --------------------------------------------------------------------------
 RIGS = [
     {
-        "source": "a", "camera": "2600MC", "scope": "RASA8", "sensor": "S",
-        "adjacent": False, "from": None, "to": None,
+        "source": "a",
+        "camera": "2600MC",
+        "scope": "RASA8",
+        "sensor": "S",
+        "adjacent": False,
+        "from": None,
+        "to": None,
     },
     {
-        "source": "a", "camera": "2600MC", "scope": "Pleiades111", "sensor": "S",
-        "adjacent": False, "from": None, "to": dt.date(2026, 4, 18),
+        "source": "a",
+        "camera": "2600MC",
+        "scope": "Pleiades111",
+        "sensor": "S",
+        "adjacent": False,
+        "from": None,
+        "to": dt.date(2026, 4, 18),
     },
     {
-        "source": "a", "camera": "*", "scope": "WO50", "sensor": "S",
-        "adjacent": False, "from": None, "to": None,
+        "source": "a",
+        "camera": "*",
+        "scope": "WO50",
+        "sensor": "S",
+        "adjacent": False,
+        "from": None,
+        "to": None,
     },
 ]
 
@@ -200,6 +215,7 @@ def test_load_intake_config_timezone_default_and_override(intake_toml, tmp_path)
     src = tmp_path / "device"
     src.mkdir()
     from conftest import MINIMAL_CONFIG
+
     body = MINIMAL_CONFIG.format(src=src)
     import intake
 
@@ -216,6 +232,7 @@ def test_load_intake_config_bad_timezone_rejected(intake_toml, tmp_path):
     src = tmp_path / "device"
     src.mkdir()
     from conftest import MINIMAL_CONFIG
+
     body = '[intake]\ntimezone = "Mars/Olympus_Mons"\n' + MINIMAL_CONFIG.format(src=src)
     import intake
     import pytest
@@ -244,3 +261,77 @@ sensor = "CanonR5"
 
     cfg = intake.load_intake_config(intake_toml(body))
     assert cfg["sources"][0]["layout"] == "dslr"
+
+
+# --- [intake] import_root ---------------------------------------------------
+
+
+def test_load_intake_config_relative_path_resolves_against_import_root(intake_toml, tmp_path):
+    root = tmp_path / "Astro_imports"
+    root.mkdir()
+    cfg = load_intake_config(intake_toml(f"""
+            [intake]
+            import_root = "{root}"
+            [[source]]
+            id = "mele1"
+            path = "Mele1_data/NINA"
+            logs = "Mele1_data/PHD2"
+            layout = "nina"
+            """))
+    assert cfg["sources"][0]["path"] == str(root / "Mele1_data" / "NINA")
+    assert cfg["sources"][0]["logs"] == str(root / "Mele1_data" / "PHD2")
+
+
+def test_load_intake_config_absolute_path_ignores_import_root(intake_toml, tmp_path):
+    cfg = load_intake_config(intake_toml(f"""
+            [intake]
+            import_root = "{tmp_path}"
+            [[source]]
+            id = "a"
+            path = "/elsewhere/dump"
+            layout = "asiair"
+            """))
+    assert cfg["sources"][0]["path"] == "/elsewhere/dump"
+
+
+def test_load_intake_config_relative_path_without_import_root_rejected(intake_toml):
+    msg = _load_err(
+        intake_toml,
+        """
+        [[source]]
+        id = "a"
+        path = "Mele1_data/NINA"
+        layout = "nina"
+        """,
+    )
+    assert "relative" in msg and "import_root" in msg
+
+
+def test_load_intake_config_relative_import_root_rejected(intake_toml):
+    msg = _load_err(
+        intake_toml,
+        """
+        [intake]
+        import_root = "Astro_imports"
+        [[source]]
+        id = "a"
+        path = "/x"
+        layout = "asiair"
+        """,
+    )
+    assert "import_root" in msg and "absolute" in msg
+
+
+def test_load_intake_config_ignore_root_folders_must_be_list(intake_toml):
+    msg = _load_err(
+        intake_toml,
+        """
+        [intake]
+        ignore_root_folders = "DwarfLabs"
+        [[source]]
+        id = "a"
+        path = "/x"
+        layout = "asiair"
+        """,
+    )
+    assert "ignore_root_folders" in msg and "list" in msg

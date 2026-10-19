@@ -134,8 +134,13 @@ Key files in `_organization/tracker/`:
   **The ledger (`_organization/intake_ledger.db`) is durable primary state — never
   delete casually (unlike tracker.db).** Config: `_organization/intake.toml` (prod,
   live since 2026-07-25: 5 sources incl. `r5card`, staging/ledger at defaults; the
-  `intake.test*.toml` snapshot configs remain for dev). Template:
-  `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 111).
+  `intake.test*.toml` snapshot configs remain for dev). **Import root
+  (2026-10-18):** `[intake] import_root` names the one folder the dumps live
+  under and `[[source]]` paths are relative to it; a missing root stops every
+  command with a renamed-vs-unmounted diagnosis, and any top-level folder there
+  that no source covers is listed as *unconfigured* and blocks `--apply`
+  (opt out per folder via `ignore_root_folders`). Template:
+  `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 136).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former

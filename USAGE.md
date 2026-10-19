@@ -66,10 +66,22 @@ populated files they become live out in the libraries.
 CCC clones each capture device into the import area; `intake.py` turns those
 device dumps into correctly-named staged session folders. The import area is
 **never modified** — intake only reads it; the only writes are verified copies
-into staging plus ledger rows. Everything device-specific ([[source]] roots,
-[[rig]] camera→Scope+Sensor mappings with date-ranged swap overrides,
+into staging plus ledger rows. Everything device-specific (`[intake]
+import_root` — the one folder the dumps live under, `[[source]]` roots relative
+to it, [[rig]] camera→Scope+Sensor mappings with date-ranged swap overrides,
 [[ignore]] never-imports) lives in `_organization/intake.toml` (template:
 `templates/intake.example.toml`) — none of it in code.
+
+**Two guards on the import area (added 2026-10-18).** If `import_root` does not
+exist, every intake command stops with a diagnosis that names the nearest
+existing parent folder — the volume being there means the folder was renamed
+(fix the one `import_root` line), only `/Volumes` existing means Stream is not
+mounted. And every top-level folder under the root that no `[[source]]` path
+or `logs` covers is listed as *unconfigured* in the plan and the census; the
+plan exits 1 and `--apply` refuses until you add a `[[source]]` for it or name
+it in `[intake] ignore_root_folders`. Before clearing the import area by hand,
+run `intake.py --show-config`: it prints the root's state and any unconfigured
+folders.
 
 ```bash
 python3 intake.py                     # THE PLAN (read-only): sessions to create, per-folder

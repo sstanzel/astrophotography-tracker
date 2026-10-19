@@ -34,7 +34,17 @@ ledger = ""
 # into the session folder name at --apply; changing it later means renaming.
 timezone = "America/Denver"
 
-# --- sources: one block per device dump root --------------------------------
+# The one folder every device dump lives under (CCC's destination area).
+# Optional but recommended: with it set, [[source]] path/logs values may be
+# relative (joined onto this root), a rename of the area is a one-line fix,
+# and intake lists every top-level folder here that no [[source]] covers and
+# refuses --apply until you add a source for it or name it in
+# ignore_root_folders. Without it, a new device's dump folder is invisible to
+# intake — easy to delete by hand along with the imported ones.
+import_root = "/Volumes/…/Astro_imports"
+ignore_root_folders = []        # e.g. ["Seestar"] — present on disk, deliberately not a source
+
+# --- sources: one block per device dump root (relative to import_root) ----- --------------------------------
 # layout selects the walk profile: "asiair" (Autorun|Plan/Light/<Target>/...,
 # flat Flat/ + Dark/ dumps, log/ folder), "nina" (<YYYY-MM-DD>/LIGHT|FLAT|
 # DARK/... date folders), or "dslr" (bare camera-card dumps: CR3/NEF/... raw
@@ -47,7 +57,7 @@ timezone = "America/Denver"
 #   [[source]]
 #   id     = "r5card"
 #   label  = "Canon R5 card"
-#   path   = "/Volumes/…/Astro_imports/R5"
+#   path   = "R5"
 #   layout = "dslr"
 #
 #   [[rig]]                    # raw names carry no camera token — key the
@@ -60,20 +70,20 @@ timezone = "America/Denver"
 [[source]]
 id     = "air2600"
 label  = "ASIAir (2600 rig)"
-path   = "/Volumes/…/Astro_imports/2600AIR EMCC_CCC"
+path   = "2600AIR EMCC_CCC"
 layout = "asiair"
 
 [[source]]
 id     = "mele1"
 label  = "Mele 1 (NINA)"
-path   = "/Volumes/…/Astro_imports/Mele1_data/NINA"
+path   = "Mele1_data/NINA"
 layout = "nina"
 # Optional: an extra folder walked entirely as a LOG directory, for setups
 # whose guiding logs live outside the source root (PHD2 on a NINA PC writes
 # wherever its "Log File Location" setting points — make sure the capture
 # copy includes it). Guide/Autorun logs found here attach to the night's
 # last session like any other log; PHD2_DebugLog files are ignored.
-logs   = "/Volumes/…/Astro_imports/Mele1_data/PHD2"
+logs   = "Mele1_data/PHD2"
 
 # --- rigs: (source, camera token) → Scope + Sensor session tokens -----------
 # camera matches the parsed filename token exactly ("2600MC",
