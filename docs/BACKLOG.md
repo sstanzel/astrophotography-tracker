@@ -294,7 +294,9 @@ Design — follow the frames, no new hierarchy:
    property of how the field is shot, not a new kind of folder.
 2. **Session names follow the frames**, panel suffix included:
    `SH2_240_Panel_2 Pleiades111 ASI2600MCAir 2026-11-14` under the field's
-   folder. Frame files are never renamed (standing rule).
+   folder. Frame files are never renamed by the pipeline (standing rule;
+   the one exception since 2026-10-20 is `retarget.py`, a user-run rewrite of
+   the target token only).
 3. **A recognized panel-suffix family**, exactly like ADJACENT_SUFFIX:
    `_Panel_<n>` (NINA) + the ASIAir form when observed. Consumed at existing
    seams only: `target_base()` strips it (preflight resolution +
@@ -413,6 +415,24 @@ Decision first: is a third processing path worth the folder churn, or is
 AstroWizard an occasional tool whose output just goes to `Results/`? If the
 latter, the only change is to move today's JPEG into Results and leave the
 model at two.
+
+## Retarget a session already filed in a library
+
+**Status:** idea · 2026-10-20
+
+`retarget.py` fixes target names in the import area and in staging, and
+refuses a session that is already filed: that case is a *move*, not a
+rename. Sketch, when it is needed: rename the frames (same token rewrite),
+rename the session folder (target id, keeping a rig-driven `_adjacent`
+suffix), move it into the new registry target folder (create the library
+folder when it lacks one, per the no-empty-target-folders rule, and delete
+the old folder if it empties), rename notes/Results/.pxiproject like
+`redate.py` does, rewrite other sessions' hand `flats =` pointers, and
+update `tracker.db` in place (`sessions.target_id`/`folder_path`,
+`frames.file_path`). Nearly all of it is `redate.py`'s machinery with a
+target instead of a date — build it by extracting a shared "rename a
+session" core rather than a third copy. Until then: move the folder to
+staging by hand, retarget there, `preflight.py --apply`, `refresh.py`.
 
 ## Done
 

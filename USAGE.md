@@ -504,6 +504,33 @@ corrected name already exists on disk or in the DB (a hand-made duplicate —
 merge by hand first), or when disk and DB disagree. Every `--apply` action
 lands in the action log.
 
+
+## Fixing a target name in the frames (retarget)
+
+```bash
+python3 retarget.py "<dump folder>" --target "NGC 4406"                      # preview: blank targets only
+python3 retarget.py "<dump folder>" --target "NGC 4406" --apply
+python3 retarget.py "<dump folder>" --from "M_12 adjacent" --target "M 12" --apply   # reassign
+python3 retarget.py "<dump folder>" --all --target "M 106 adjacent" --apply         # every light
+python3 intake.py                                                             # then: re-plan
+```
+
+The frame files are the truth about what was shot, so a missing target
+(NINA's `$$TARGETNAME$$`, a sequence's first exposure — the plan's
+`quarantine` block) or a wrong one is fixed in the files, not in config.
+`retarget.py` rewrites **only the target token** of light frames under a
+folder: default = blank targets, `--from` = lights carrying that name
+(spaces/underscores interchangeable), `--all` = every light. Flats, darks,
+snapshots and unrecognized names are left alone and counted. The new name is
+checked against the registry (refused with the folder to create, or a
+did-you-mean) and every renamed file is parsed back to prove nothing but the
+target changed. Works on dump folders in the import area and on staged
+sessions (the session folder is renamed too); a session already filed in a
+library is **refused** (docs/BACKLOG.md). Ledger rows for files already
+imported follow the rename, so the next plan still reports them `already`.
+Plate-solve workflow for an unknown field: docs/IMPORTING.md "A light with
+no target name". Actions go to `_organization/dev/actions.log`.
+
 ## Recording publishes & prints
 
 No script — append a block to the session's or integration's `notes.toml` /
@@ -539,6 +566,7 @@ Commands at the tracker root — the ones you run:
 | `sweep.py` | Empty PI scratch folders (keeper-safe) | `--apply`, `--only`, `--promote` |
 | `audit.py` | Deep Data Health audit (consistency anomalies; see docs/CHECKS.md) | `--summary`, `--no-fs`, `--db` |
 | `redate.py` | Rename morning-dated sessions (audit `NIGHT_OF_DATE`) to their night-of date; fixes notes, pointers and the DB row | `--all`, `--sweep`, `--apply`, `--db` |
+| `retarget.py` | Write a target name into light frames (blank `$$TARGETNAME$$` lights, or reassign a wrong name); registry-checked, ledger follows | `--target`, `--from`, `--all`, `--apply` |
 | `bootstrap.py` | Fresh start: stamp out the `_organization/` skeleton | `--dry-run` |
 
 Machinery in `internal/` — chained by refresh or imported; run directly only when debugging:

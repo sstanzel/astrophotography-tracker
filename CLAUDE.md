@@ -150,7 +150,7 @@ Key files in `_organization/tracker/`:
   folder). Unfiled flats of `already in library` sessions take the same path;
   present files report `already`. Plain-English version: docs/IMPORTING.md
   "Where flats go". Template:
-  `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 136).
+  `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 186).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former
@@ -179,8 +179,20 @@ Key files in `_organization/tracker/`:
   `--sweep` (empties PI scratch first; refused while a keeper isn't in Results).
   Refuses when the corrected name already exists (a hand duplicate — e.g. the
   two M 36 2026-02-06/07 folders hold the same 55 frames with different culls).
-- **Action log (added 2026-07-12):** the six mutating scripts (`intake`, `preflight`,
-  `catalog`, `promote`, `sweep`, `redate`) append every `--apply`
+- `retarget.py` (added 2026-10-20) — writes a target name into light-frame
+  files: the blank-target lights the plan quarantines (NINA `$$TARGETNAME$$`,
+  a sequence's first exposure) or a wrong name (`--from "M_12 adjacent"
+  --target "M 12"`; `--all` for every light). Rewrites ONLY the target token
+  (round-trip parsed to prove it), registry-checks the new name (refuses
+  with the folder to create / did-you-mean), leaves flats/darks/snapshots
+  alone, renames a staged session folder along with its frames, re-paths
+  ledger rows of already-imported files, and refuses a filed library session
+  (BACKLOG). The one deliberate exception to "frame files are never
+  renamed": a user-run rewrite of the target token, nothing else. Preview
+  default, `--apply`. Plate-solve workflow (nova.astrometry.net) in
+  docs/IMPORTING.md "A light with no target name".
+- **Action log (added 2026-07-12):** the seven mutating scripts (`intake`, `preflight`,
+  `catalog`, `promote`, `sweep`, `redate`, `retarget`) append every `--apply`
   action (move/rename/copy/delete, full paths) to `_organization/dev/actions.log`
   via `astro_config.log_actions()` — append-only, tiny, previews write nothing.
   Printed output uses `→` (never ASCII `->`, which sheds stray empty files if a
