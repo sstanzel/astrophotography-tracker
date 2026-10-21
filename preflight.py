@@ -41,12 +41,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "int
 import astro_config  # noqa: E402
 from scan import SESSION_RE, parse_target_folder, target_base, walk_fits  # noqa: E402
 from fits_parser import frame_kind, safe, exposure_seconds, is_non_science  # noqa: E402
+from fits_parser import parse as parse_fits  # noqa: E402
 
 # Session date is the local civil evening; UTC frame stamps can roll past
 # midnight, so anything within one day of the folder date is normal.
 MAX_FRAME_DATE_SKEW_DAYS = 1
 
 STAGING_DIRNAME = "_sessions to organize"
+
+# Library darks/bias staged by intake: the staged path under this folder IS the
+# library-relative destination — Dark/{Camera}/{Temp}/{Gain}/{Exp}/Dark {date}
+# (6 parts) or Bias/{Camera}/{Gain}/{date} (4 parts), the trees the scan reads.
+CAL_ROOT = "_Calibration Library"
+CAL_SET_DEPTH = {"Dark": 6, "Bias": 4}
 
 # Second-rig sessions shot on a field NEXT TO the target carry this suffix
 # (e.g. "M_12_adjacent Redcat51 minicam8 2026-07-06") until both scopes are
@@ -235,6 +242,120 @@ def merge_calibration(spath: str, target_session: str) -> list[str]:
         shutil.rmtree(spath)
         lines.append(f"rmdir '{spath}' (merged)")
     return lines
+
+
+# ==========================================================================
+# Library calibration sets (darks / bias staged by intake)
+# ==========================================================================
+def staged_calibration_sets(cal_root: str) -> list[str]:
+    """Relative paths of every set folder (a folder holding files) under a staged CAL_ROOT."""
+    out = []
+    for root, _dirs, files in os.walk(cal_root):
+        if any(not f.startswith(".") for f in files):
+            out.append(os.path.relpath(root, cal_root))
+    return sorted(out)
+
+
+def _gain_token(folder: str) -> str:
+    """'Gain125' → '125'; an ISO folder stays as written."""
+    return folder[4:] if folder.startswith("Gain") else folder
+
+
+def check_calibration_set(
+    set_path: str, relpath: str, sensors: set[str], library_root: str
+) -> tuple[list[str], list[str], list[str]]:
+    """Validate one staged calibration set against its own path.
+
+    The folder path names the camera, gain and (darks) exposure; every frame
+    inside must be a dark/bias of that gain and exposure, or the set is not
+    what its address says. Returns (errors, warnings, infos).
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    infos: list[str] = []
+    parts = relpath.split(os.sep)
+    kind = parts[0]
+    if kind not in CAL_SET_DEPTH or len(parts) != CAL_SET_DEPTH[kind]:
+        errors.append(
+            f"not a library set path: expected {CAL_ROOT}/Dark/<Camera>/<Temp>/<Gain>/<Exp>/"
+            f"Dark <date> or {CAL_ROOT}/Bias/<Camera>/<Gain>/<date>"
+        )
+        return errors, warnings, infos
+    camera = parts[1]
+    gain = _gain_token(parts[3] if kind == "Dark" else parts[2])
+    exposure = float(parts[4][:-1]) if kind == "Dark" else None
+    if camera not in sensors:
+        warnings.append(f"camera {camera!r} not in registry sensor_values/")
+
+    entries = sorted(e for e in os.listdir(set_path) if not e.startswith("."))
+    subdirs = [e for e in entries if os.path.isdir(os.path.join(set_path, e))]
+    if subdirs:
+        errors.append(f"a set folder holds frames only; found sub-folder(s): {', '.join(subdirs)}")
+    files = [e for e in entries if e not in subdirs]
+    if not files:
+        errors.append("empty set folder")
+    wrong: Counter[str] = Counter()
+    for name in files:
+        m = parse_fits(name)
+        if m is None:
+            wrong["unparsed name"] += 1
+            continue
+        if frame_kind(m) != kind.lower():
+            wrong[f"{frame_kind(m)} frame in a {kind} set"] += 1
+            continue
+        if (safe(m, "gain", "") or "") != gain:
+            wrong[f"gain {safe(m, 'gain', '?')} in a gain-{gain} set"] += 1
+            continue
+        if exposure is not None and exposure_seconds(m) != exposure:
+            wrong[f"{safe(m, 'exp', '?')}{safe(m, 'unit', 's')} frame in a {parts[4]} set"] += 1
+    for what, n in sorted(wrong.items()):
+        errors.append(f"{n} file(s): {what}")
+
+    dest = os.path.join(library_root, CAL_ROOT, relpath)
+    if os.path.isdir(dest):
+        clashes = [f for f in files if os.path.exists(os.path.join(dest, f))]
+        if clashes:
+            errors.append(f"merge collision: {len(clashes)} file(s) already in the library set")
+        else:
+            infos.append(
+                f"merges into the existing set ({len(os.listdir(dest))} file(s) already there)"
+            )
+    else:
+        infos.append(f"destination: {CAL_ROOT}/{relpath}/")
+    return errors, warnings, infos
+
+
+def file_calibration_set(set_path: str, relpath: str, library_root: str) -> tuple[list[str], str]:
+    """Move a validated set into the library; returns (action-log lines, 'FILED'|'MERGED').
+
+    A set folder the library lacks moves whole (parents created); one it
+    already has receives the files one by one. Emptied staged parents are
+    removed up to the staged CAL_ROOT.
+    """
+    lines: list[str] = []
+    dest = os.path.join(library_root, CAL_ROOT, relpath)
+    if not os.path.isdir(dest):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.move(set_path, dest)
+        lines.append(f"move '{set_path}' → '{dest}'")
+        verb = "FILED"
+    else:
+        n = 0
+        for name in sorted(os.listdir(set_path)):
+            if name.startswith("."):
+                continue
+            shutil.move(os.path.join(set_path, name), os.path.join(dest, name))
+            n += 1
+        shutil.rmtree(set_path)
+        lines.append(f"merge {n} file(s) '{set_path}' → '{dest}' (set already existed)")
+        verb = "MERGED"
+    parent = os.path.dirname(set_path)
+    while os.path.basename(parent) != CAL_ROOT and not [
+        e for e in os.listdir(parent) if not e.startswith(".")
+    ]:
+        shutil.rmtree(parent)
+        parent = os.path.dirname(parent)
+    return lines, verb
 
 
 def check_session(
@@ -478,6 +599,36 @@ def main() -> None:
     )
     for sname in entries:
         spath = os.path.join(args.staging, sname)
+        if sname == CAL_ROOT:
+            for relpath in staged_calibration_sets(spath):
+                set_path = os.path.join(spath, relpath)
+                errors, warnings, infos = check_calibration_set(
+                    set_path, relpath, sensors, args.library
+                )
+                verdict = "FAIL" if errors else ("WARN" if warnings else "OK")
+                print(f"[{verdict}] {CAL_ROOT}/{relpath}")
+                prov = link["provenance"].get(f"{CAL_ROOT}/{relpath}")
+                if prov:
+                    print(f"    from  {prov}")
+                elif link["ledger_path"]:
+                    print("    from  not in the intake ledger — hand-dropped or pre-intake")
+                for e in errors:
+                    print(f"    ERROR {e}")
+                for w in warnings:
+                    print(f"    WARN  {w}")
+                for i in infos:
+                    print(f"    info  {i}")
+                n_err += len(errors)
+                n_warn += len(warnings)
+                if args.apply and not errors and (not warnings or args.force):
+                    lines, verb = file_calibration_set(set_path, relpath, args.library)
+                    log_lines.extend(lines)
+                    n_filed += 1
+                    print(f"    {verb} → {CAL_ROOT}/{relpath}")
+            if args.apply and not [e for e in os.listdir(spath) if not e.startswith(".")]:
+                shutil.rmtree(spath)
+                log_lines.append(f"rmdir '{spath}' (every set filed)")
+            continue
         errors, warnings, infos, dest = check_session(
             spath, sname, targets, reg_targets, scopes, sensors, combos, args.library
         )

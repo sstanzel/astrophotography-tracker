@@ -815,6 +815,21 @@ def temperature_folder(temps: list[float]) -> str | None:
     return f"{binned}C"
 
 
+def temperature_margin(temps: list[float]) -> float | None:
+    """How far (°C) a cooled set's mean sits from the nearest temperature-bin edge.
+
+    Bins are TEMP_BIN_STEP_C wide, so the edge is half a step from the bin
+    centre; a small margin means a degree of drift would have binned the set
+    elsewhere — worth a look before it is filed. None for an uncooled
+    (ambient) set or one with no temperatures.
+    """
+    if not temps or max(temps) - min(temps) > AMBIENT_SPAN_C:
+        return None
+    mean = sum(temps) / len(temps)
+    centre = int(round(mean / TEMP_BIN_STEP_C)) * TEMP_BIN_STEP_C
+    return round(TEMP_BIN_STEP_C / 2 - abs(mean - centre), 2)
+
+
 def gain_folder(gain: str) -> str | None:
     """Library gain folder for a frame-name gain token ('125' → 'Gain125', ISO kept)."""
     if gain.isdigit():
@@ -860,6 +875,24 @@ def calibration_destination(entry: dict, temps: list[float], rigs: list[dict]) -
     return f"{LIBRARY_CAL_ROOT}/Dark/{camera}/{temp}/{gain}/{exposure}/Dark {night}/"
 
 
+def calibration_reason(entry: dict, temps: list[float], rigs: list[dict]) -> str:
+    """Why a reported set has no library destination (empty when it has one)."""
+    rig, _ = resolve_rig(rigs, entry["source"], entry["cam"], entry["night"])
+    if rig is None:
+        return "camera has no [[rig]] entry in intake.toml"
+    if gain_folder(str(entry["gain"])) is None:
+        return "gain token unreadable"
+    if entry["kind"] == "bias":
+        return ""
+    if entry["kind"] != "dark":
+        return f"{entry['kind']} frames are not library material"
+    if entry["unit"] != "s":
+        return "millisecond exposure — a dark-flat whose flats never arrived, not library material"
+    if temperature_folder(temps) is None:
+        return "no temperature in the frame names"
+    return ""
+
+
 def calibration_sets(records: list[dict], rigs: list[dict] | None = None) -> list[dict]:
     """Summarize library-calibration records (darks/bias) into display sets.
 
@@ -894,9 +927,13 @@ def calibration_sets(records: list[dict], rigs: list[dict] | None = None) -> lis
                 "count": 0,
                 "bytes": 0,
                 "destination": None,
+                "reason": "",
+                "temp_margin": None,
+                "records": [],
                 "_temps": [],
                 "_raw": {"exp": rec["exp"], "unit": rec["unit"]},
             }
+        entry["records"].append(rec)
         entry["count"] += 1
         entry["bytes"] += rec["size"]
         try:
@@ -909,6 +946,8 @@ def calibration_sets(records: list[dict], rigs: list[dict] | None = None) -> lis
         raw = entry.pop("_raw")
         if rigs is not None:
             entry["destination"] = calibration_destination({**entry, **raw}, temps, rigs)
+            entry["reason"] = calibration_reason({**entry, **raw}, temps, rigs)
+            entry["temp_margin"] = temperature_margin(temps) if entry["kind"] == "dark" else None
         if not temps:
             entry["temp"] = "?"
         elif min(temps) == max(temps):

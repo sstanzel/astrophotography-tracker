@@ -44,6 +44,7 @@ import intake_ledger  # noqa: E402
 import intake_scan  # noqa: E402
 
 from intake_scan import (  # noqa: E402
+    LIBRARY_CAL_ROOT,
     calibration_sets,
     flat_folder_name,  # noqa: F401  (re-exported for tests and callers)
     flat_groups,
@@ -56,6 +57,9 @@ from intake_scan import (  # noqa: E402
 )
 
 VALID_LAYOUTS = ("asiair", "nina", "dslr")
+# A cooled dark set whose mean sits closer than this to a temperature-bin edge
+# gets an attention line: a degree of drift would have filed it in the next bin.
+TEMP_EDGE_MARGIN_C = 1.0
 VALID_HASHES = ("sha256", "sha1", "md5")
 DEFAULT_LEDGER_NAME = "intake_ledger.db"
 
@@ -787,6 +791,10 @@ def _session_groups(session: dict) -> list[tuple[str, list[dict], str]]:
     hosting a neighbouring night's set gets a second, correctly dated
     Flat folder.
     """
+    if session.get("cal_set"):
+        # A library dark/bias set: every frame goes straight into the set
+        # folder (the staged path IS the library-relative destination).
+        return [(f"{session['kind']}s", session["records"], "")]
     groups = flat_groups(session)
     if session.get("calibration_only"):
         # A hand-filed set for the same night may already exist under a
@@ -853,11 +861,31 @@ def library_flat_basenames(session_path: str) -> set[str]:
 def _filed_path(lib_index: dict, session_name: str, dest_relpath: str) -> str | None:
     """Where a ledger row's file would live if preflight already filed its
     session into a library — or None when the session isn't filed."""
+    if session_name.startswith(LIBRARY_CAL_ROOT + "/"):
+        for _label, root, mounted in lib_index["libraries"]:
+            if mounted and os.path.exists(os.path.join(root, dest_relpath)):
+                return os.path.join(root, dest_relpath)
+        return None
     lib_session = lib_index["names"].get(session_name)
     if not lib_session:
         return None
     inner = dest_relpath.split("/", 1)
     return os.path.join(lib_session, inner[1]) if len(inner) == 2 else None
+
+
+def library_cal_basenames(lib_index: dict, set_name: str) -> set[str]:
+    """File names already in a library's copy of a calibration set folder."""
+    names: set[str] = set()
+    for _label, root, mounted in lib_index["libraries"]:
+        if not mounted:
+            continue
+        try:
+            names.update(
+                f for f in os.listdir(os.path.join(root, set_name)) if not f.startswith(".")
+            )
+        except OSError:
+            continue
+    return names
 
 
 def _decide_files(
@@ -882,12 +910,12 @@ def _decide_files(
     for label, records, dest_sub in _session_groups(sess):
         for rec in records:
             base = os.path.basename(rec["relpath"])
-            dest_rel = f"{sess['name']}/{dest_sub}/{base}"
+            dest_rel = "/".join(part for part in (sess["name"], dest_sub, base) if part)
             dest_abs = os.path.join(staging, dest_rel)
             row = known.get(rec["relpath"])
             decision, note = "copy", ""
             if base in already_in_library:
-                decision, note = "already", "already in the library session"
+                decision, note = "already", "already in the library"
             elif row and (row["size"], row["mtime_ns"]) == (rec["size"], rec["mtime_ns"]):
                 filed = _filed_path(lib_index, row["session"], row["dest_relpath"])
                 if os.path.exists(os.path.join(staging, row["dest_relpath"])):
@@ -1165,6 +1193,51 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                             f"staging/filing this would duplicate that night"
                         )
 
+    # Library darks/bias: a set with a derivable destination is staged under
+    # that library-relative path (preflight files it); one without stays
+    # reported, with the reason. Decisions per file follow the session rules;
+    # a set already in a library is 'already', a partly-filed one merges.
+    plan["cal_sets"], plan["cal_reported"] = [], []
+    for entry in calibration_sets(plan["calibration"], cfg["rigs"]):
+        if not entry["destination"]:
+            plan["cal_reported"].append(entry)
+            continue
+        entry.update(name=entry["destination"].rstrip("/"), cal_set=True, status="new", files=[])
+        entry["status_note"] = ""
+        entry["rig"], _rule = intake_scan.resolve_rig(
+            cfg["rigs"], entry["source"], entry["cam"], entry["night"]
+        )
+        present = library_cal_basenames(lib_index, entry["name"])
+        gone_held, gone_reimport = _decide_files(
+            entry, staging, known_by_source[entry["source"]], lib_index, args, attention, present
+        )
+        decisions = collections.Counter(f["decision"] for f in entry["files"])
+        if decisions["already"] == len(entry["files"]):
+            entry["status"] = "already"
+            entry["status_note"] = f"already in library — {decisions['already']} file(s) present"
+        elif present and decisions["copy"]:
+            attention.append(
+                f"{entry['name']}: {len(present)} file(s) of this set are already in the "
+                f"library — the {decisions['copy']} new one(s) merge in (preflight)"
+            )
+        if gone_held:
+            gone_sessions.add(entry["name"])
+            attention.append(
+                f"{entry['name']}: {gone_held} previously-imported file(s) missing from "
+                f"staging — held; re-offer with --reimport"
+            )
+        if gone_reimport:
+            attention.append(
+                f"{entry['name']}: re-importing {gone_reimport} vanished file(s) (--reimport)"
+            )
+        margin = entry["temp_margin"]
+        if decisions["copy"] and margin is not None and margin < TEMP_EDGE_MARGIN_C:
+            attention.append(
+                f"{entry['name']}: this set's mean temperature ({entry['temp']}C) is only "
+                f"{margin:g}°C from the edge of its temperature bin — confirm the bin before --apply"
+            )
+        plan["cal_sets"].append(entry)
+
     # Hosted-flat flags, only for sets that will actually be copied: a set
     # already in the host's Flat folders (every file 'already') needs no look.
     for sess in plan["sessions"]:
@@ -1364,25 +1437,52 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             for extra in reasons[1:]:
                 print(f"          {extra}")
 
-    cal_sets = calibration_sets(plan["calibration"], cfg["rigs"])
-    if cal_sets:
+    new_sets = 0
+    if plan["cal_sets"]:
         print(
-            "\ncalibration — reported only, not staged: copy each set BY HAND to the "
-            'destination shown\n  (USAGE.md "Filing library darks and bias"; '
-            "auto-routing is a later milestone)"
+            f"\ncalibration sets — library darks/bias, staged under {LIBRARY_CAL_ROOT}/ "
+            "(preflight files them into the library)"
         )
-        for c in cal_sets:
+        for c in plan["cal_sets"]:
+            counts = collections.Counter(f["decision"] for f in c["files"])
+            for f in c["files"]:
+                if f["decision"] == "copy":
+                    total_bytes += f["rec"]["size"]
+                    n_copy += 1
+                else:
+                    n_skip += f["decision"] == "skip"
+                    n_hold += f["decision"] == "hold"
+                    n_already += f["decision"] == "already"
             print(
                 f"  {c['source']:<8} {c['kind']:<5} {c['exp']:<8} gain{c['gain']} "
                 f"{c['temp']}C  night {c['night']}  {c['count']:,} file(s)  {_gb(c['bytes'])}"
             )
-            if c["destination"]:
-                print(f"           → {c['destination']}")
-            else:
+            if c["status"] == "already":
+                print(f"           {c['status_note']}")
+                continue
+            if counts["copy"]:
+                new_sets += 1
+            parts = [f"copy {counts['copy']:,}"]
+            if counts["skip"]:
+                parts.append(f"already imported {counts['skip']:,}")
+            if counts["already"]:
+                parts.append(f"in library {counts['already']:,}")
+            if counts["hold"]:
+                parts.append(f"held {counts['hold']:,}")
+            print(f"           → {c['destination']}   {' · '.join(parts)}")
+            if c["rig"]["sensor"] not in ctx["vocab"]["sensors"]:
                 print(
-                    "           → no library destination derived (needs a mapped [[rig]], "
-                    "a readable gain, and a seconds exposure)"
+                    f"           preflight (projected) warning — {c['rig']['sensor']!r} not in "
+                    f"registry sensor_values/"
                 )
+    if plan["cal_reported"]:
+        print("\ncalibration — reported only, no library destination; leave or ignore")
+        for c in plan["cal_reported"]:
+            print(
+                f"  {c['source']:<8} {c['kind']:<5} {c['exp']:<8} gain{c['gain']} "
+                f"{c['temp']}C  night {c['night']}  {c['count']:,} file(s)  {_gb(c['bytes'])}"
+            )
+            print(f"           → {c['reason']}")
 
     if plan["quarantine"]:
         print("\nquarantine — nothing copied; fix at the source or ignore")
@@ -1436,7 +1536,7 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
         for target_id, n in sorted(missing_targets.items()):
             print(f"  {target_id}  ({n} session(s)) — {registry_folder_hint(target_id)}")
 
-    n_cal = len(plan["calibration"])
+    n_cal = sum(c["count"] for c in plan["cal_reported"])
     n_quar = len(plan["quarantine"])
     n_unmapped = sum(len(g["records"]) for g in plan["unmapped"])
     n_unatt = sum(1 for r in plan["unattached"] if "kind" in r)
@@ -1444,8 +1544,8 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
         n_copy + n_skip + n_hold + n_already + n_ignored + n_cal + n_quar + n_unmapped + n_unatt
     )
     print(
-        f"\ntotals: {new_sessions} session folder(s) to create/fill, "
-        f"{n_copy:,} frame(s) + {log_copy} log(s), {_gb(total_bytes)} to copy"
+        f"\ntotals: {new_sessions} session folder(s) to create/fill, {new_sets} calibration "
+        f"set(s) to stage, {n_copy:,} frame(s) + {log_copy} log(s), {_gb(total_bytes)} to copy"
     )
     print(
         f"plan equation: {plan['selected']:,} science in scope = {n_copy:,} to copy + "
@@ -1616,7 +1716,7 @@ def run_apply(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     staging, con = ctx["staging"], ctx["con"]
     to_do = [
         s
-        for s in ctx["plan"]["sessions"]
+        for s in ctx["plan"]["sessions"] + ctx["plan"]["cal_sets"]
         if s["status"] == "new" and any(f["decision"] == "copy" for f in s["files"])
     ]
     if not to_do:
@@ -1673,6 +1773,11 @@ def run_apply(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
         )
         if sess.get("calibration_only"):
             print("      staged for merge — preflight --apply moves the Flat folder(s) in")
+            continue
+        if sess.get("cal_set"):
+            print(
+                f"      staged — preflight --apply files it into the library's {LIBRARY_CAL_ROOT}"
+            )
             continue
         log_lines.extend(stamp_session(staging, sess["name"], cfg["settings"]))
         print(f"      {_real_preflight_verdict(staging, sess['name'], ctx['vocab'])}")

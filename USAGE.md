@@ -87,7 +87,8 @@ folders.
 python3 intake.py                     # THE PLAN (read-only): sessions to create, per-folder
                                       #   file counts + sizes, rig resolutions, dedupe against
                                       #   every mounted library, projected preflight verdicts,
-                                      #   quarantine/unmapped/attention, snapshots left at source,
+                                      #   library dark/bias sets with destinations, quarantine/
+                                      #   unmapped/attention, snapshots left at source,
                                       #   and a census equation
                                       #   that accounts for every file (remainder must be 0)
 python3 intake.py --apply             # execute it: copy → hash-verify → atomic rename →
@@ -278,51 +279,51 @@ Single-night sessions need no scaffolding — a session with files in its `Resul
 folder is already "integrated"; the method (PixInsight / PI Magic) is auto-detected
 from which working folder was used.
 
-## Filing library darks and bias (by hand)
+## Library darks and bias (staged by intake, filed by preflight)
 
-Intake stages sessions only. Long darks and bias frames are *library* material
-(reusable across sessions), and intake does not copy them anywhere — it lists
-each set in the plan's `calibration — reported only` block with the folder it
-belongs in, derived from the same `[[rig]]` table the lights use:
+Long darks and bias frames are *library* material (reusable across
+sessions), so they do not become sessions — but since 2026-10-20 intake
+stages them exactly as it stages sessions, and preflight files them. Each
+set appears in the plan with the library folder it belongs in, derived
+from the same `[[rig]]` table the lights use:
 
 ```
-calibration — reported only, not staged: copy each set BY HAND to the destination shown
-  mele1    dark  180.00s  gain125 -20…-19.9C  night 2026-10-15  50 file(s)  2.6 GB
-           → _Calibration Library/Dark/PoseidonCPro/-20C/Gain125/180s/Dark 2026-10-15/
+calibration sets — library darks/bias, staged under _Calibration Library/ (preflight files them into the library)
+  mele1    dark  180.00s  gain125 -20…-19.9C  night 2026-10-15  60 file(s)  3.1 GB
+           → _Calibration Library/Dark/PoseidonCPro/-20C/Gain125/180s/Dark 2026-10-15/   copy 60
 ```
+
+`--apply` copies the set (hash-verified, ledgered) to that same path **under
+staging** — `_sessions to organize/_Calibration Library/Dark/…/Dark 2026-10-15/`
+— and `preflight.py --apply` moves it into the library's `_Calibration
+Library` (`FILED`), or file by file into a set folder that already exists
+there (`MERGED`; a file-name clash is an error). Preflight checks that the
+camera folder is in `sensor_values/` (WARN otherwise) and that every frame is
+a dark/bias of the gain and exposure the path names (ERROR otherwise).
 
 The tree is `Dark/{Camera}/{Temp}/{Gain}/{Exp}/Dark {night}/` and
-`Bias/{Camera}/{Gain}/{night}/` under the working library's
-`_Calibration Library`. The temperature folder is the set's mean rounded to
-the nearest 5 °C (`-20C`, `-10C`, `0C`); a set whose frames spread more than
-10 °C was uncooled and goes under `ambient`, which coverage treats as matching
-any light temperature. Treat the line as a suggestion — if you know the set
-belongs in an existing bin, use that one. `no library destination derived`
-means the camera has no `[[rig]]`, the gain is unreadable, or the exposure is
-in ms (a dark-flat that found no flats to pair with, not library material).
+`Bias/{Camera}/{Gain}/{night}/`. The temperature folder is the set's mean
+rounded to the nearest 5 °C (`-20C`, `-10C`, `0C`); a set whose frames
+spread more than 10 °C was uncooled and goes under `ambient`, which coverage
+treats as matching any light temperature. A cooled set whose mean sits
+within 1 °C of a bin edge gets an attention line — look before `--apply`,
+and move it by hand afterwards if you know better. A set already in a
+library (every file present by name) reports `already in library`; a
+partly-present one copies the missing files and merges.
 
-Nothing prompts you later: the coverage panel keeps saying `to shoot` for that
-combo until the raws are in the library, because it only sees the library.
-So, once the capture has finished and CCC has run:
+Sets with no derivable destination stay in a `calibration — reported only`
+block with the reason: no `[[rig]]` for the camera, an unreadable gain, or a
+millisecond exposure (a dark-flat whose flats never arrived — not library
+material; leave it or add an `[[ignore]]`).
+
+After filing:
 
 ```bash
-# 1  every complete frame from one camera is the same size — one line means
-#    nothing was copied mid-write (a second line = truncated copies; re-run CCC)
-find "<import area>/Mele1_data/NINA/2026-10-15/DARK" -name "DARK__180*" -exec stat -f "%z" {} + | sort | uniq -c
-
-# 2  copy the frames into the destination folder (Finder is fine; create the
-#    intermediate folders as named)
-
 python3 refresh.py                    # coverage flips: to shoot → to build
-# 3  stack the set in WBPP, then file the master:
+# stack the set in WBPP, then file the master:
 python3 catalog.py --apply
 python3 refresh.py                    # to build → ok
 ```
-
-Only the dark/bias frames move; the FlatWizard dark-flats in the same NINA
-`DARK/` folder were already staged with their session by intake. Auto-routing
-(intake copying these sets itself) is designed but unbuilt — BACKLOG.md
-"Intake walk phase".
 
 ## Building calibration masters (Bias + Dark)
 

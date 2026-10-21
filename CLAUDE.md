@@ -160,7 +160,15 @@ Key files in `_organization/tracker/`:
   folder). Unfiled flats of `already in library` sessions take the same path;
   present files report `already`. Plain-English version: docs/IMPORTING.md
   "Where flats go". Template:
-  `templates/intake.example.toml`. Tests in `tracker/tests/` (pytest, 186).
+  **Library darks/bias (2026-10-20):** a set with a derivable destination is
+  staged at its library-relative path under staging
+  (`_sessions to organize/_Calibration Library/Dark/…/Dark <night>/`),
+  ledgered, deduped against every mounted library's set folder (`already`
+  per file; partial sets merge), and filed by preflight (`FILED`/`MERGED`;
+  camera checked against sensor_values, frames against the path's
+  gain/exposure). A cooled set within 1 °C of a temperature-bin edge gets an
+  attention line; millisecond darks and unmapped cameras stay `reported only`
+  with the reason. Tests in `tracker/tests/` (pytest, 199).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former
@@ -175,7 +183,8 @@ Key files in `_organization/tracker/`:
 - `promote.py` (was `promote_masters.py`) — copy keepers (the integrated master **and**
   any `.psd` edit) out of the working folders into `Results/` (see the folder model
   below); run before `sweep.py`.
-- `preflight.py` — validate staged sessions in `_sessions to organize`; **`--apply` files the
+- `preflight.py` — validate staged sessions in `_sessions to organize` (and, since
+  2026-10-20, the staged `_Calibration Library` tree of dark/bias sets); **`--apply` files the
   passing ones** (creates the target folder from the registry when the library lacks it;
   `--force` includes WARN sessions; FAILs never move).
 - `internal/populate_notes.py`, `sweep.py` (was `clean_processing.py`),
