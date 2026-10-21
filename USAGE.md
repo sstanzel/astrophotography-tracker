@@ -35,7 +35,7 @@ cd _organization/tracker
 python3 bootstrap.py                  # --dry-run to preview
 
 # 3. Make it yours:
-#    - config.toml            -> your library paths + [mirror] (per-machine, gitignored)
+#    - config.toml            -> your library paths + [mirror] + [test_snapshots] pointer (per-machine, gitignored)
 #    - ../locations.toml      -> your imaging sites (coords, Bortle)
 #    - ../target_goals.toml   -> lifetime hour goals
 #    - ../plans.toml          -> saved ASIAIR/NINA framings

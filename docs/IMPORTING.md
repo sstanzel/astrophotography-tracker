@@ -83,6 +83,7 @@ is your review shelf: data can sit there for a week while you decide.
 | "The plan listed a `calibration — reported only` set (library darks / bias)" | copy it by hand to the `→` folder the plan prints, then `refresh.py`; after WBPP, `catalog.py --apply` — USAGE.md "Filing library darks and bias" |
 | "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
 | "The plan listed `quarantine … light frame with no target token`" | plate-solve one frame, then `retarget.py "<folder>" --target "NGC 4406" --apply` — "A light with no target name" below |
+| "It's a test, not data (filter trial, daytime frames, a camera tried once)" | move it by hand into the Test Snapshot Library — "Parking what is not data" below |
 | "The capture software wrote the wrong target name" | `retarget.py "<folder>" --from "M_12 adjacent" --target "M 12" --apply` |
 | "Which config, sources, rigs am I actually using?" | `intake.py --show-config` |
 | "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
@@ -132,7 +133,7 @@ where they are. Fixing them is a three-step errand:
    that is the target. One frame is enough: the whole folder was one
    pointing. A *daytime* timestamp in the name (10:31, 12:00) means the
    frames were a filter or flat test, not sky data — there is nothing to
-   solve; delete them or park them.
+   solve; delete them, or park them in the Test Snapshot Library (below).
 2. **Make sure the target is in the registry** (`_organization/target
    folders/`), creating `<catalog> <number> <common name>` if it is new.
    `retarget.py` refuses a name the registry does not know and prints the
@@ -163,6 +164,34 @@ session name; the preview says so. If the adjacent scope is ever aligned
 well enough to count as the main field, that is a dated change to the rig
 entry.
 
+## Parking what is not data
+
+Some of what the plan reports under `quarantine` or `unattached` is not a
+session with a naming problem — it is a filter trial, a set of daytime
+"lights" shot to see what a new filter does, a single frame from a camera
+tried once. Those have no place in the library (its totals should mean
+something), but you may want to look at them again. They go in the **Test
+Snapshot Library**, decided 2026-10-20:
+
+- **Where:** `_Test Snapshot Library`, a `_`-prefixed folder *inside* the
+  working library (path recorded in `tracker/config.toml` `[test_snapshots]`,
+  which nothing reads — it is a pointer for people). The underscore is the
+  whole mechanism: the scan skips `_`/`.` top-level folders, so nothing here
+  reaches the database, the dashboard or any total.
+- **Nothing checks against it.** Intake's quarantine, unattached and
+  already-in-library logic look only at the libraries. A set you parked and
+  also left in the import area will keep showing in the plan until you
+  clear the import area; that is intended — the import area is cleared by
+  hand after `--show-config` shows nothing unconfigured.
+- **No conventions apply inside it.** Name subfolders `<date> <what>` and
+  leave the files as the camera wrote them.
+- **In and out are hand moves.** In: Finder/`mv` from the import area or
+  staging. Out, if something turns out to be data after all: move it into
+  `_sessions to organize`, make it conform (`retarget.py` for the name),
+  `preflight.py --apply`.
+- **Delete freely.** A subfolder that has stopped being interesting is just
+  gone; nothing records it.
+
 ## Where the knobs live
 
 One config file per concern, all under `_organization/`:
@@ -179,7 +208,7 @@ One config file per concern, all under `_organization/`:
   `ignore_root_folders` — intake never scans it, so it would otherwise be
   silently at risk when you clear the import area by hand.
 - `tracker/config.toml` — the libraries: where Stream and Peak are mounted,
-  plus the mirror folder.
+  plus the mirror folder and the `[test_snapshots]` pointer (below).
 - The registry folders (`target folders/`, `scope_values/`, …) — the
   controlled vocabularies preflight validates against.
 

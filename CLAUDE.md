@@ -45,6 +45,16 @@ lifetime?") without opening FITS headers. Migrated from Claude Cowork to Claude 
 > `_`-prefixed copy was gone by 2026-10-16). The scan still auto-skips any top-level
 > folder starting with `_` or `.`, so one could be re-created harmlessly if ever wanted.
 
+> **`_Test Snapshot Library`** (Stream only, inside the working library; pointer in
+> `config.toml` `[test_snapshots]`, decided 2026-10-20, documentation only) is the
+> parking lot for outliers that are not data — filter/flat tests, daytime "lights",
+> a stray frame, a camera tried once. The `_` prefix keeps it out of the scan, so it
+> never reaches the DB, dashboard or totals; intake's quarantine/unattached/dedupe
+> never look at it; nothing inside needs to conform. In and out are hand moves (out
+> = via staging + preflight). Today it holds the 2026-04-23 M 95 585MC single frame,
+> the two 2026-07-12/13 minicam8 daytime sets (100 blank-target "lights", formerly
+> the plan's quarantine), and two `test minicam8` folders.
+
 ## Core conventions (summary — paper §5 has the authority)
 
 - **Registry** `_organization/` holds controlled vocabularies as *empty directories whose names are the data*: `filter_values/`, `scope_values/`, `sensor_values/`, `scope+sensor_values/`, `target folders/`.

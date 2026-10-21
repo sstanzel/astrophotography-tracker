@@ -416,6 +416,19 @@ AstroWizard an occasional tool whose output just goes to `Results/`? If the
 latter, the only change is to move today's JPEG into Results and leave the
 model at two.
 
+## Intake: a `--park` disposition for quarantine/unattached sets
+
+**Status:** idea · 2026-10-20
+
+The Test Snapshot Library (config.toml `[test_snapshots]`, docs/IMPORTING.md
+"Parking what is not data") is documentation-only by decision: moving a
+test set there is a hand move, and intake never checks against it. If hand
+moves become a chore, the shape would be `intake.py --park "<plan key>"`:
+move (not copy — the import area is the only other copy) a quarantine or
+unattached entry into `<test_snapshots>/<night> <source> <reason>/`, log it
+to actions.log, and let the next plan show it gone. Keep the never-checked
+rule even then.
+
 ## Retarget a session already filed in a library
 
 **Status:** idea · 2026-10-20
