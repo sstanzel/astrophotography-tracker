@@ -147,7 +147,8 @@ python3 intake.py                                 # the frames now plan as an or
 
 The same script changes a name that is wrong rather than missing
 (`--from "M_12 adjacent" --target "M 12"`; spaces and underscores count as
-the same), or every light under a folder (`--all`). It rewrites only the
+the same), every light under a folder (`--all`), or one frame when the
+argument is a file path instead of a folder. It rewrites only the
 target token — the timestamp and every other token stay as the camera
 wrote them, so a frame already in the library is still recognized as such,
 and a source file already imported keeps its ledger row. Flats, darks,

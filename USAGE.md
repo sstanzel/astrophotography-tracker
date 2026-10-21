@@ -512,6 +512,7 @@ python3 retarget.py "<dump folder>" --target "NGC 4406"                      # p
 python3 retarget.py "<dump folder>" --target "NGC 4406" --apply
 python3 retarget.py "<dump folder>" --from "M_12 adjacent" --target "M 12" --apply   # reassign
 python3 retarget.py "<dump folder>" --all --target "M 106 adjacent" --apply         # every light
+python3 retarget.py "<one frame file>" --target "M 106 adjacent" --apply            # just that frame
 python3 intake.py                                                             # then: re-plan
 ```
 

@@ -182,7 +182,8 @@ Key files in `_organization/tracker/`:
 - `retarget.py` (added 2026-10-20) — writes a target name into light-frame
   files: the blank-target lights the plan quarantines (NINA `$$TARGETNAME$$`,
   a sequence's first exposure) or a wrong name (`--from "M_12 adjacent"
-  --target "M 12"`; `--all` for every light). Rewrites ONLY the target token
+  --target "M 12"`; `--all` for every light; a file path = that one frame).
+  Rewrites ONLY the target token
   (round-trip parsed to prove it), registry-checks the new name (refuses
   with the folder to create / did-you-mean), leaves flats/darks/snapshots
   alone, renames a staged session folder along with its frames, re-paths

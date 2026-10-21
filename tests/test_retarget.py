@@ -274,3 +274,17 @@ def test_decide_refuses_unknown_target_nothing_to_do_and_existing_destination(
     write_file(str(folder / blank.replace("LIGHT__", "LIGHT_M 12_", 1)))
     clash = decide(str(folder), _args(target="M 12"))
     assert any("destination already exists" in r for r in clash["refusals"])
+
+
+def test_decide_accepts_a_single_frame_file(tmp_path, monkeypatch):
+    src, _s, _l, _ledger = _env(tmp_path, monkeypatch)
+    folder = src / "2026-06-07" / "LIGHT"
+    blanks = [BLANK_V2.format(hms=f"22-5{i}-00", idx=i) for i in range(2)]
+    for name in blanks:
+        write_file(str(folder / name))
+
+    info = decide(str(folder / blanks[0]), _args(target="M 12"))
+
+    assert info["refusals"] == []
+    assert info["folder"] == str(folder) and info["only"] == blanks[0]
+    assert [o for _d, o, _n in info["renames"]] == [blanks[0]]

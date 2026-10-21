@@ -12,8 +12,10 @@ byte-identical, so library dedupe still recognizes the frames.
   python3 retarget.py "<folder>" --target "M 12" --apply
   python3 retarget.py "<folder>" --from "M_12 adjacent" --target "M 12" --apply   # reassign
   python3 retarget.py "<folder>" --all --target "M 106 adjacent" --apply         # every light
+  python3 retarget.py "<one frame file>" --target "M 106 adjacent" --apply       # just that frame
 
-Which frames: light frames anywhere under <folder> whose target token is
+Which frames: light frames anywhere under <folder> (a file path names just
+that frame) whose target token is
 blank (default), equals --from (spaces and underscores interchangeable, case
 ignored), or every light with --all. Flats, darks, bias, snapshots and files
 no grammar recognizes are never touched and are counted in the preview.
@@ -195,8 +197,12 @@ def classify_location(folder: str, cfg: dict, staging: str | None, libraries: li
 # ==========================================================================
 # Decide
 # ==========================================================================
-def survey(folder: str, from_token: str | None, all_lights: bool, new_target: str) -> dict:
+def survey(
+    folder: str, from_token: str | None, all_lights: bool, new_target: str, only: str | None = None
+) -> dict:
     """Walk the folder and sort every file into rename / left alone / refused.
+
+    `only` restricts the walk to one basename (the single-file form).
 
     Returns:
         {'renames': [(dir, old, new)], 'left': Counter(label → n),
@@ -209,6 +215,8 @@ def survey(folder: str, from_token: str | None, all_lights: bool, new_target: st
     for dirpath, dirnames, filenames in os.walk(folder):
         dirnames.sort()
         for name in sorted(filenames):
+            if only is not None and name != only:
+                continue
             if name.startswith(".") or not name.lower().endswith(intake_scan.FITS_EXTS):
                 continue
             if fits_parser.is_non_science(name):
@@ -305,6 +313,10 @@ def ledger_rows(con: sqlite3.Connection, location: dict, folder: str, renames: l
 def decide(folder: str, args: argparse.Namespace) -> dict:
     """Everything the preview shows and --apply performs for one folder."""
     info: dict = {"folder": folder, "refusals": [], "notes": [], "session_rename": None}
+    only = None
+    if os.path.isfile(folder):  # single-file form: act on that one frame only
+        folder, only = os.path.dirname(folder), os.path.basename(folder)
+        info["folder"], info["only"] = folder, only
     if not os.path.isdir(folder):
         info["refusals"].append("folder not found")
         return info
@@ -331,7 +343,7 @@ def decide(folder: str, args: argparse.Namespace) -> dict:
     if refusal:
         info["refusals"].append(refusal)
 
-    sv = survey(folder, args.from_token, args.all, args.target)
+    sv = survey(folder, args.from_token, args.all, args.target, only)
     info.update(sv)
     info["refusals"].extend(sv["problems"])
     if not sv["renames"] and not sv["problems"]:
@@ -342,7 +354,7 @@ def decide(folder: str, args: argparse.Namespace) -> dict:
         )
         info["refusals"].append(f"nothing to do: no {what} under this folder")
 
-    if location["kind"] == "staging":
+    if location["kind"] == "staging" and only is None:
         new_name = retargeted_session_name(os.path.basename(folder), args.target)
         if new_name and new_name != os.path.basename(folder):
             new_path = os.path.join(os.path.dirname(folder), new_name)
@@ -373,6 +385,8 @@ def render(info: dict, args: argparse.Namespace) -> None:
     loc = info.get("location")
     if loc:
         print(f"  where      : {loc['label']}")
+    if info.get("only"):
+        print(f"  only       : {info['only']}")
     if info.get("dest"):
         print(f"  target     : {args.target!r} → registry folder {info['dest']}/")
     renames = info.get("renames", [])
@@ -443,7 +457,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("folder", help="a dump folder in the import area, or a staged session")
+    ap.add_argument(
+        "folder", help="a dump folder in the import area, a staged session, or one frame file"
+    )
     ap.add_argument("--target", required=True, help='the target name to write, e.g. "M 12"')
     ap.add_argument(
         "--from",
