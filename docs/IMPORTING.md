@@ -116,8 +116,11 @@ are flagged, not refused: the host already has flats (the set is filed beside
 them as a second Flat folder — a reshoot after a dust change is normal), and
 a gap over two days (an attention line asks you to confirm before `--apply`).
 A set whose rig has no session on or before its night stays `unattached`.
-When the host session is already in the library, intake stages the Flat
-folder under that session's name and `preflight.py --apply` merges it in.
+When the host session is already in a library — the working one or the
+archive, intake searches every mounted library — intake stages the Flat
+folder under that session's name and `preflight.py --apply` merges it into
+the session wherever it lives (`MERGED → …`, with the library named when it
+is not the one preflight files new sessions into).
 
 ## A light with no target name
 

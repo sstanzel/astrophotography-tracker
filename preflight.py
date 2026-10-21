@@ -401,8 +401,14 @@ def check_session(
     sensors: set[str],
     combos: set[str],
     library_root: str,
+    other_libraries: list[tuple[str, str]] | None = None,
 ) -> tuple[list[str], list[str], list[str], str | None]:
     """Run every pre-flight check against one staged session folder.
+
+    `other_libraries` — (label, root) of every other mounted library. A
+    session already filed there (the archive, say) is still the one a merge
+    entry belongs to, and still a collision for a stamped folder; the
+    returned dest is then that library's absolute target-folder path.
 
     Args:
         spath: absolute path of the staged session folder.
@@ -451,47 +457,66 @@ def check_session(
     tfolder = targets.get(lookup_tok)
     merge_only = is_merge_only(spath)
     has_lights = os.path.isdir(os.path.join(spath, LIGHT_DIRNAME))
-    # A stamp-less folder (Light/Flat folders only) MERGES when the library
-    # already has this session — intake's hosted flats and recovered lights,
-    # or a hand-dropped top-up. With lights and no library session it is
-    # simply a new session; flats alone with no session to join is an error.
-    merge = merge_only and not has_lights
-    if tfolder is not None:
+    # Where does this session already live? The filing library first, then
+    # every other mounted library: a session filed to the archive is still
+    # the one its flats and recovered lights belong to.
+    found = None  # (label, library root, target folder)
+    if tfolder is not None and os.path.isdir(os.path.join(library_root, tfolder, sname)):
+        found = ("", library_root, tfolder)
+    else:
+        for label, root in other_libraries or []:
+            other_folder = library_target_map(root).get(lookup_tok)
+            if other_folder and os.path.isdir(os.path.join(root, other_folder, sname)):
+                found = (label, root, other_folder)
+                break
+    # A stamp-less folder (Light/Flat folders only) MERGES into the session
+    # it names wherever that session is — intake's hosted flats and
+    # recovered lights, or a hand-dropped top-up. With lights and no such
+    # session it is simply a new session; flats alone with nothing to join
+    # is an error. A stamped folder never merges: it claims to be a whole
+    # session, so an existing one anywhere is a collision.
+    if merge_only and found:
+        label, root, folder = found
+        existing = os.path.join(root, folder, sname)
+        where = f"{folder}/" + (f" in library {label}" if label else "")
+        dest = folder if root == library_root else os.path.join(root, folder)
+        infos.append(f"destination: {where}{suffix_note}")
+        clashes = merge_file_clashes(spath, existing)
+        if clashes:
+            errors.append(
+                f"merge collision: {len(clashes)} file(s) already in {folder}/{sname}, "
+                f"e.g. {clashes[0]}"
+            )
+        same_time = merge_light_clashes(spath, existing)
+        if same_time:
+            errors.append(
+                f"merge collision: {same_time} staged light(s) already in {folder}/{sname} "
+                f"by capture time (a duplicate under another name)"
+            )
+        n_lights = len(os.listdir(os.path.join(spath, LIGHT_DIRNAME))) if has_lights else 0
+        infos.append(
+            f"merge: {n_lights} light(s) + {len(calibration_folders(spath))} Flat folder(s) "
+            f"→ existing session" + (f" ({label})" if label else "")
+        )
+    elif found:
+        label, root, folder = found
+        if tfolder is not None:
+            dest = tfolder
+            infos.append(f"destination: {tfolder}/{suffix_note}")
+        errors.append(
+            f"collision: {folder}/{sname} already exists in the library"
+            + (f" {label}" if label else "")
+        )
+    elif merge_only and not has_lights:
+        if tfolder is not None:
+            dest = tfolder
+        errors.append(
+            f"merge-only folder (flats alone) but {sname} is not in the library — "
+            f"no session to join"
+        )
+    elif tfolder is not None:
         dest = tfolder
         infos.append(f"destination: {tfolder}/{suffix_note}")
-        existing = os.path.join(library_root, tfolder, sname)
-        if merge_only and os.path.isdir(existing):
-            merge = True
-            # Intake staged flats for a session already in the library: the
-            # Flat folders merge into it (file by file when the folder is
-            # already there) instead of colliding.
-            clashes = merge_file_clashes(spath, existing)
-            if clashes:
-                errors.append(
-                    f"merge collision: {len(clashes)} file(s) already in {tfolder}/{sname}, "
-                    f"e.g. {clashes[0]}"
-                )
-            same_time = merge_light_clashes(spath, existing)
-            if same_time:
-                errors.append(
-                    f"merge collision: {same_time} staged light(s) already in {tfolder}/{sname} "
-                    f"by capture time (a duplicate under another name)"
-                )
-            n_lights = (
-                len(os.listdir(os.path.join(spath, LIGHT_DIRNAME)))
-                if os.path.isdir(os.path.join(spath, LIGHT_DIRNAME))
-                else 0
-            )
-            infos.append(
-                f"merge: {n_lights} light(s) + {len(calibration_folders(spath))} Flat folder(s) "
-                f"→ existing session"
-            )
-        elif merge:
-            errors.append(f"merge-only folder but {tfolder}/{sname} is not in the library")
-        elif os.path.isdir(existing):
-            errors.append(f"collision: {tfolder}/{sname} already exists in the library")
-    elif merge:
-        errors.append(f"merge-only folder but target {lookup_tok!r} has no library folder")
     elif lookup_tok in reg_targets:
         dest = reg_targets[lookup_tok]
         infos.append(f"destination: {dest}/ (created from the registry){suffix_note}")
@@ -548,7 +573,7 @@ def check_session(
             except ValueError:
                 pass
 
-    if kinds.get("light", 0) == 0 and not merge:
+    if kinds.get("light", 0) == 0 and not merge_only:
         warnings.append("no light frames found")
     else:
         infos.append(
@@ -622,6 +647,12 @@ def main() -> None:
     combos = registry_names("scope+sensor_values")
 
     link = load_intake_link(args.staging, default_staging)
+    other_libraries = [
+        (lib["label"], lib["path"])
+        for lib in libs
+        if os.path.isdir(lib["path"])
+        and os.path.realpath(lib["path"]) != os.path.realpath(args.library)
+    ]
 
     print(f"Pre-flight: {args.staging}")
     print(f"Library   : {args.library}")
@@ -683,7 +714,15 @@ def main() -> None:
                 log_lines.append(f"rmdir '{spath}' (every set filed)")
             continue
         errors, warnings, infos, dest = check_session(
-            spath, sname, targets, reg_targets, scopes, sensors, combos, args.library
+            spath,
+            sname,
+            targets,
+            reg_targets,
+            scopes,
+            sensors,
+            combos,
+            args.library,
+            other_libraries,
         )
         verdict = "FAIL" if errors else ("WARN" if warnings else "OK")
         print(f"[{verdict}] {sname}")
@@ -702,11 +741,13 @@ def main() -> None:
         n_warn += len(warnings)
 
         if args.apply and dest and not errors and (not warnings or args.force):
-            tdir = os.path.join(args.library, dest)
+            tdir = dest if os.path.isabs(dest) else os.path.join(args.library, dest)
             if is_merge_only(spath):
                 log_lines.extend(merge_calibration(spath, os.path.join(tdir, sname)))
                 n_filed += 1
-                print(f"    MERGED → {dest}/{sname}")
+                print(
+                    f"    MERGED → {os.path.join(tdir, sname) if os.path.isabs(dest) else f'{dest}/{sname}'}"
+                )
                 continue
             if not os.path.isdir(tdir):
                 os.makedirs(tdir)

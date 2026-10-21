@@ -566,7 +566,7 @@ Commands at the tracker root — the ones you run:
 |---|---|---|
 | `refresh.py` | The one command: scan → dashboard + xlsx → mirror | `--no-scan`, `--no-mirror`, `--notes` |
 | `intake.py` | Plan-first importer: device dumps → staged session folders (the step before preflight) | `--apply`, `--show-config`, `--reimport` |
-| `preflight.py` | Validate staged sessions; file the passing ones | `--apply`, `--force`, `--staging`, `--library` |
+| `preflight.py` | Validate staged sessions; file the passing ones (merge entries go to their session in any mounted library) | `--apply`, `--force`, `--staging`, `--library` |
 | `worklist.py` | Print the Work Queue | `summary` (default) \| `capture coverage masters cull integrate restack edit all` |
 | `integration.py` | Living multi-session integrations: `new` scaffolds, `mark` records what you stacked | `new --target/--rig/--span/--goal/--built/--apply` · `mark <dir> --apply/--clear` |
 | `catalog.py` | File WBPP-built Bias/Dark masters next to their raws (rename to convention, sweep `master/`+`logs/`) | `--apply` |

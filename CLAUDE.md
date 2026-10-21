@@ -173,7 +173,11 @@ Key files in `_organization/tracker/`:
   with the reason. **Recovered frames of a filed session** (a retargeted
   stray; lights matched by capture time, flats by name) become a merge entry
   under the session's name — stamp-less Light/Flat folders — that preflight
-  merges (`MERGED`; a same-capture-time duplicate is refused). Tests in `tracker/tests/` (pytest, 199).
+  merges (`MERGED`; a same-capture-time duplicate is refused). Preflight
+  looks for the session in EVERY mounted library (2026-10-21): a merge goes
+  to the archive when that is where the session is, and a stamped folder
+  whose name exists in any library is a collision. New sessions still file
+  into `--library` (the working one). Tests in `tracker/tests/` (pytest, 199).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former
