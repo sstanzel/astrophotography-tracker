@@ -231,6 +231,9 @@ def survey(
                 left[f"{kind} frames"] += 1
                 continue
             token = m.group("target") or ""
+            if token == new_target:
+                left[f"lights already named {token!r}"] += 1
+                continue
             if not wants_rename(token, from_token, all_lights):
                 left[f"lights named {token!r}"] += 1
                 continue
@@ -250,6 +253,21 @@ def survey(
         if count > 1:
             problems.append(f"{count} files would collide on {path}")
     return {"renames": renames, "left": left, "problems": problems, "first_light": first_light}
+
+
+def nothing_to_do(args: argparse.Namespace, only: str | None, left: collections.Counter) -> str:
+    """The refusal line when the selection matched no light frame."""
+    if only is not None:
+        if any(label.startswith("lights already named") for label in left):
+            return f"nothing to do: this frame is already named {args.target!r}"
+        return "nothing to do: this file is not a light frame"
+    if args.all:
+        what = "no light frames"
+    elif args.from_token:
+        what = f"no lights named {args.from_token!r}"
+    else:
+        what = "no blank-target lights"
+    return f"nothing to do: {what} under this folder"
 
 
 def registry_check(new_target: str, vocab: dict) -> tuple[str | None, str | None]:
@@ -343,16 +361,12 @@ def decide(folder: str, args: argparse.Namespace) -> dict:
     if refusal:
         info["refusals"].append(refusal)
 
-    sv = survey(folder, args.from_token, args.all, args.target, only)
+    # A named file is the selection; the blank-only default is for folders.
+    sv = survey(folder, args.from_token, args.all or only is not None, args.target, only)
     info.update(sv)
     info["refusals"].extend(sv["problems"])
     if not sv["renames"] and not sv["problems"]:
-        what = (
-            "every light"
-            if args.all
-            else f"a light named {args.from_token!r}" if args.from_token else "a blank-target light"
-        )
-        info["refusals"].append(f"nothing to do: no {what} under this folder")
+        info["refusals"].append(nothing_to_do(args, only, sv["left"]))
 
     if location["kind"] == "staging" and only is None:
         new_name = retargeted_session_name(os.path.basename(folder), args.target)

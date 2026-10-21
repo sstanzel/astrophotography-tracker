@@ -269,7 +269,7 @@ def test_decide_refuses_unknown_target_nothing_to_do_and_existing_destination(
     assert any("did you mean 'NGC_4406'" in r for r in unknown["refusals"])
 
     nothing = decide(str(folder), _args(from_token="M 99", target="M 12"))
-    assert any("nothing to do" in r for r in nothing["refusals"])
+    assert "nothing to do: no lights named 'M 99' under this folder" in nothing["refusals"]
 
     write_file(str(folder / blank.replace("LIGHT__", "LIGHT_M 12_", 1)))
     clash = decide(str(folder), _args(target="M 12"))
@@ -288,3 +288,21 @@ def test_decide_accepts_a_single_frame_file(tmp_path, monkeypatch):
     assert info["refusals"] == []
     assert info["folder"] == str(folder) and info["only"] == blanks[0]
     assert [o for _d, o, _n in info["renames"]] == [blanks[0]]
+
+
+def test_single_file_form_renames_the_named_frame_whatever_it_says(tmp_path, monkeypatch):
+    src, _s, _l, _ledger = _env(tmp_path, monkeypatch)
+    folder = src / "2026-06-07" / "LIGHT"
+    named = ADJ_V2.format(hms="22-32-49", idx=7)  # carries 'M_12 adjacent'
+    write_file(str(folder / named))
+
+    info = decide(str(folder / named), _args(target="M 13"))
+    assert info["refusals"] == []
+    assert [n for _d, _o, n in info["renames"]] == [named.replace("M_12 adjacent", "M 13")]
+
+    same = decide(str(folder / named), _args(target="M_12 adjacent"))
+    assert same["refusals"] == ["nothing to do: this frame is already named 'M_12 adjacent'"]
+
+    write_file(str(folder / FLAT))
+    flat = decide(str(folder / FLAT), _args(target="M 13"))
+    assert flat["refusals"] == ["nothing to do: this file is not a light frame"]
