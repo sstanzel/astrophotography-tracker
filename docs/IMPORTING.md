@@ -193,10 +193,40 @@ Snapshot Library**, decided 2026-10-20:
 - **Delete freely.** A subfolder that has stopped being interesting is just
   gone; nothing records it.
 
-Snapshots and previews (`SNAPSHOT_*`, `Preview_*`) are the one kind of file
-intake *never* copies — not with their session, not on their own. The plan
-lists them under `non-science left at source` so you see them before you
-clear the import area; a keeper goes here by hand.
+## Snapshots and previews
+
+One rule: a FITS file whose name starts with `SNAPSHOT_` (NINA's snapshot
+button) or `Preview_` (ASIAir preview mode) is **non-science**, and every
+stage treats it the same way — it is not a frame, and nothing is ever said
+about it being unparsed:
+
+| Where it is | What happens |
+|---|---|
+| Import area, at planning | Counted in the census equation, never copied — not with its night's session, not on its own. The plan lists them under `non-science left at source` (per source and folder) so you see them before clearing the import area. |
+| A staged session (hand-dropped) | Preflight skips it: not a frame, no warning. It rides into the library with the folder. |
+| A library session, at scan | Skipped: not a frame, no Data Health finding, no total. It just takes disk. |
+
+So snapshots reach a library only by hand. A keeper goes into the Test
+Snapshot Library; the rest go when you clear the import area.
+
+## Logs
+
+Guide and sequence logs are copied with the night, not reported separately.
+Per `[[source]]`: an ASIAir keeps them in its own `log/` folder; a NINA PC
+writes PHD2's logs elsewhere, so the source names that folder with
+`logs = "Mele2_data/PHD2"` (relative to the import root; `--show-config`
+shows it and says `NOT FOUND` when it is missing). What counts as a log is
+the filename: `Autorun_Log_*`, `Plan_Log_*`, `PHD2_GuideLog_*`. PHD2's
+`DebugLog` files (tens of MB, for troubleshooting PHD2 itself) are deliberately
+not logs — they show in the census as *ignored* and stay behind.
+
+A log attaches to **that night's last session from the same source**, any
+camera — one home per night even when guiding spanned targets — and lands in
+the session's `log/` folder. A log on a night with no light session (a
+calibration-only or snapshots-only evening) is listed under `unattached` and
+stays in the import area; there is no log library. Analysis of the logs is
+not built; the `log/` folder per session is where a tool would read them
+from.
 
 ## Where the knobs live
 
