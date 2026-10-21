@@ -256,15 +256,21 @@ def cal_rec(kind, ts, temp, cam="Poseidon-C PRO", exp="180.00", unit="s", gain="
     return r
 
 
-def test_temperature_folder_bins_mean_to_nearest_five_degrees():
+def test_temperature_folder_bins_mean_to_nearest_step_within_tolerance():
     assert temperature_folder([-19.9, -20.0, -20.0]) == "-20C"
-    assert temperature_folder([-9.3, -2.4]) == "-5C"
-    assert temperature_folder([-3.3, 2.8]) == "0C"
+    assert temperature_folder([-10.0, -8.9]) == "-10C"
+    assert temperature_folder([-7.6, -7.4]) == "-10C"  # mean rounds to the nearest 5
 
 
-def test_temperature_folder_wide_spread_is_ambient_and_empty_is_none():
-    assert temperature_folder([23.8, 37.6]) == "ambient"
+def test_temperature_folder_drifting_set_has_no_bin_and_empty_is_none():
+    # ±3 °C of the bin (the [dark_bins] default): these two real Mele1 sets
+    # drift past it and are reported for a hand decision, never auto-filed.
+    assert temperature_folder([-9.3, -2.4]) is None
+    assert temperature_folder([-14.4, -9.9]) is None
+    assert temperature_folder([23.8, 37.6]) is None
     assert temperature_folder([]) is None
+    loose = {"step_c": 5.0, "tolerance_c": 6.0, "edge_warn_c": 1.0}
+    assert temperature_folder([-9.3, -2.4], loose) == "-5C"
 
 
 def test_calibration_sets_dark_destination_follows_library_tree():

@@ -213,11 +213,9 @@ rigs/ignores, census, plan with library dedupe, verified copies + ledger,
   deleting (refuse per-file if edited/culled; refuse entirely once filed into
   the library); mark rows `reverted`, drop empty session dirs from `dirs`.
   The ledger schema already records everything undo needs.
-- Calibration auto-routing — long darks/bias sets (today: reported only) filed
-  into `_Calibration Library/{Dark|Bias}/{Camera}/…` per the existing
-  conventions. (2026-10-16: the plan now *prints* that destination per set —
-  `calibration_destination()` in intake_scan — so the hand step has an
-  address; the copy itself is still the deferred part.) Also ad-hoc camera dumps like the `R5 calibration/` CR3 folder
+- ~~Calibration auto-routing~~ **shipped 2026-10-20** (see Done): sets stage
+  under `_Calibration Library/…` in staging and preflight files them. Still
+  open here: ad-hoc camera dumps like the `R5 calibration/` CR3 folder
   (2026-07-15) — native raws with no filename grammar, out of intake's
   session world entirely.
 - `--file` — chain `preflight.py --apply` after a clean apply (one command
@@ -449,6 +447,11 @@ staging by hand, retarget there, `preflight.py --apply`, `refresh.py`.
 
 ## Done
 
+- **Library darks/bias staged and filed (2026-10-20)** — intake stages each
+  dark/bias set at its library-relative `_Calibration Library/…` path under
+  staging (ledgered, deduped per file against every mounted library),
+  preflight validates the path against the frames and files/merges it;
+  temperature-bin-edge attention line; millisecond darks reported with reason.
 - **Session-row lifecycle (2026-07-23)** — SESSION_MISSING / INTEGRATION_MISSING
   warnings for rows whose folders vanished from every SCANNED library (unmounted
   libraries never touched — field/travel-safe; cross-library moves self-heal via

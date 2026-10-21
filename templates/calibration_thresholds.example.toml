@@ -45,3 +45,15 @@ notes        = "Default: 25 darks per temp/gain/exposure; refresh twice a year"
 class        = "flat"
 min_frames   = 20
 notes        = "Default: 20 flats per rig per night; flats are per-session, no refresh"
+
+# Dark-library temperature bins (used by intake when it files a dark set;
+# decided 2026-10-20). A set files under the step_c bin nearest its mean
+# when EVERY frame is within tolerance_c of that bin. A set that drifts more
+# is reported, never filed: drop it, or file it by hand under …/ambient/.
+# edge_warn_c: the plan adds an attention line when the set's mean sits
+# closer than this to a bin edge (a degree of drift would have binned it
+# next door). Tighten tolerance_c as cooling gets steadier.
+[dark_bins]
+step_c      = 5
+tolerance_c = 3
+edge_warn_c = 1

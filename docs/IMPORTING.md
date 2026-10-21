@@ -80,7 +80,8 @@ is your review shelf: data can sit there for a week while you decide.
 | "Did every past import survive? (bit-rot / deleted-by-hand check)" | `intake.py --audit` (add `--deep` to re-hash every byte) |
 | "I deleted/renamed staged stuff by hand and the plan is holding files" | put it back, or `intake.py --apply --reimport` for fresh copies |
 | "What's on the devices, without planning anything?" | `intake.py --census` |
-| "The plan listed a `calibration — reported only` set (library darks / bias)" | copy it by hand to the `→` folder the plan prints, then `refresh.py`; after WBPP, `catalog.py --apply` — USAGE.md "Filing library darks and bias" |
+| "The plan listed a `calibration — reported only` set" | nothing to copy: the reason is on the line (usually a millisecond dark-flat whose flats never came) — leave it or add an `[[ignore]]` |
+| "A `calibration sets` line says the temperature bin is near an edge" | read the range; if the set belongs in the neighbouring bin, let it file and move the one folder by hand, then `refresh.py` |
 | "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
 | "The plan listed `quarantine … light frame with no target token`" | plate-solve one frame, then `retarget.py "<folder>" --target "NGC 4406" --apply` — "A light with no target name" below |
 | "It's a test, not data (filter trial, daytime frames, a camera tried once)" | move it by hand into the Test Snapshot Library — "Parking what is not data" below |
@@ -158,6 +159,13 @@ snapshots and already-filed library sessions are never touched (a filed
 session is refused; see docs/BACKLOG.md). A staged session's folder is
 renamed along with its frames.
 
+A frame recovered after its session was filed — the usual case, a
+retargeted stray — is picked up by the next plan: the session reports
+`already in library · 1 light(s) not filed → offered below`, the frame is
+staged under the session's name and `preflight.py --apply` merges it in,
+matched by capture time so a duplicate under another name is refused. The
+same path carries flats a hand-filed session lacked.
+
 One thing the frames do *not* control: the `_adjacent` suffix on a session
 name comes from the rig's `adjacent = true` in intake.toml. Renaming
 `M_12 adjacent` to `M 12` on that rig changes the frames' label, not the
@@ -227,6 +235,36 @@ calibration-only or snapshots-only evening) is listed under `unattached` and
 stays in the import area; there is no log library. Analysis of the logs is
 not built; the `log/` folder per session is where a tool would read them
 from.
+
+## Where darks and bias go
+
+Long darks and bias are library material: one set serves every session of
+that camera at that gain, exposure and temperature. They never become a
+session. Since 2026-10-20 they travel the same road as sessions anyway:
+
+1. **The plan names the library folder** for each set —
+   `_Calibration Library/Dark/<Camera>/<Temp>/<Gain>/<Exp>/Dark <night>/` or
+   `_Calibration Library/Bias/<Camera>/<Gain>/<night>/` — with the camera
+   resolved through the rig table and the temperature bin from the frames'
+   mean (`-20C`, `-10C`, `0C`), accepted only when every frame is within the
+   tolerance set in `calibration_thresholds.toml` `[dark_bins]` (±3 °C).
+2. **`--apply` stages the set at that same path under staging** (hash-verified,
+   in the ledger). Intake still never writes into a library.
+3. **Preflight files it** (`FILED`), or merges it into a set folder the
+   library already has (`MERGED`), after checking the camera is a registry
+   sensor and every frame really is a dark/bias of the gain and exposure the
+   path says. A clash on a file name is refused.
+4. **Refresh, stack, catalog.** Coverage flips `to shoot → to build`; after
+   WBPP, `catalog.py --apply` files the master next to the raws.
+
+A set already in the library reports `already in library` and copies
+nothing; a set whose mean temperature sits within a degree of a bin edge
+gets an attention line, because a degree of drift would have filed it next
+door. A set with no derivable destination stays `reported only` with that
+reason: a camera with no rig, an unreadable gain, a millisecond exposure
+(a dark-flat whose flats never arrived), or frames that drift past the
+tolerance — unstable cooling, which you drop or file by hand under
+`…/ambient/`; the tracker never guesses `ambient` for you.
 
 ## Where the knobs live
 
