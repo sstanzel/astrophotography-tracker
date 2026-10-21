@@ -82,6 +82,7 @@ is your review shelf: data can sit there for a week while you decide.
 | "What's on the devices, without planning anything?" | `intake.py --census` |
 | "The plan listed a `calibration — reported only` set" | nothing to copy: the reason is on the line (usually a millisecond dark-flat whose flats never came) — leave it or add an `[[ignore]]` |
 | "A `calibration sets` line says the temperature bin is near an edge" | read the range; if the set belongs in the neighbouring bin, let it file and move the one folder by hand, then `refresh.py` |
+| "Peak is at home, I'm away, and I want to import anyway" | both scripts refuse `--apply` while a configured library is unmounted, because a night already filed there would be copied and filed again as new; `--unmounted-ok` overrides for nights you know are new (logged) |
 | "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
 | "The plan listed `quarantine … light frame with no target token`" | plate-solve one frame, then `retarget.py "<folder>" --target "NGC 4406" --apply` — "A light with no target name" below |
 | "It's a test, not data (filter trial, daytime frames, a camera tried once)" | move it by hand into the Test Snapshot Library — "Parking what is not data" below |
@@ -116,8 +117,11 @@ are flagged, not refused: the host already has flats (the set is filed beside
 them as a second Flat folder — a reshoot after a dust change is normal), and
 a gap over two days (an attention line asks you to confirm before `--apply`).
 A set whose rig has no session on or before its night stays `unattached`.
-When the host session is already in the library, intake stages the Flat
-folder under that session's name and `preflight.py --apply` merges it in.
+When the host session is already in a library — the working one or the
+archive, intake searches every mounted library — intake stages the Flat
+folder under that session's name and `preflight.py --apply` merges it into
+the session wherever it lives (`MERGED → …`, with the library named when it
+is not the one preflight files new sessions into).
 
 ## A light with no target name
 

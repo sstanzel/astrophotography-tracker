@@ -2,6 +2,7 @@
 
 import os
 
+import intake
 from intake import import_root_problem, unconfigured_root_folders
 
 
@@ -106,3 +107,26 @@ def test_unconfigured_root_folders_source_outside_root_covers_nothing(tmp_path):
     cfg = _cfg(str(root), [(str(tmp_path / "elsewhere"), "")])
 
     assert unconfigured_root_folders(cfg) == ["DwarfLabs"]
+
+
+def test_render_plan_blocks_apply_while_a_library_is_unmounted(tmp_path, monkeypatch, capsys):
+    from test_intake_copy import make_args, make_env, scan_all
+
+    cfg = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        intake,
+        "build_library_index",
+        lambda: {
+            "names": {},
+            "by_folder_night": {},
+            "libraries": [("Peak", str(tmp_path / "nope"), False)],
+        },
+    )
+    scans = scan_all(cfg)
+    ctx = intake.decide(cfg, make_args(), scans)
+    assert any("Peak is NOT MOUNTED" in a for a in ctx["attention"])
+
+    assert intake.render_plan(cfg, make_args(apply=True), scans, ctx) == 1
+    assert "ERROR library Peak not mounted" in capsys.readouterr().out
+    assert intake.render_plan(cfg, make_args(apply=False), scans, ctx) == 0
+    assert intake.render_plan(cfg, make_args(apply=True, unmounted_ok=True), scans, ctx) == 0
