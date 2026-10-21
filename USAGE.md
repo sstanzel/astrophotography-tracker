@@ -87,7 +87,8 @@ folders.
 python3 intake.py                     # THE PLAN (read-only): sessions to create, per-folder
                                       #   file counts + sizes, rig resolutions, dedupe against
                                       #   every mounted library, projected preflight verdicts,
-                                      #   quarantine/unmapped/attention, and a census equation
+                                      #   quarantine/unmapped/attention, snapshots left at source,
+                                      #   and a census equation
                                       #   that accounts for every file (remainder must be 0)
 python3 intake.py --apply             # execute it: copy → hash-verify → atomic rename →
                                       #   ledger row; stamps notes.toml + the .pxiproject

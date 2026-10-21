@@ -84,6 +84,7 @@ is your review shelf: data can sit there for a week while you decide.
 | "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
 | "The plan listed `quarantine … light frame with no target token`" | plate-solve one frame, then `retarget.py "<folder>" --target "NGC 4406" --apply` — "A light with no target name" below |
 | "It's a test, not data (filter trial, daytime frames, a camera tried once)" | move it by hand into the Test Snapshot Library — "Parking what is not data" below |
+| "The plan listed `non-science left at source`" | nothing to do — snapshots/previews are never copied; move any you want to keep into the Test Snapshot Library, the rest go when you clear the import area |
 | "The capture software wrote the wrong target name" | `retarget.py "<folder>" --from "M_12 adjacent" --target "M 12" --apply` |
 | "Which config, sources, rigs am I actually using?" | `intake.py --show-config` |
 | "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
@@ -191,6 +192,11 @@ Snapshot Library**, decided 2026-10-20:
   `preflight.py --apply`.
 - **Delete freely.** A subfolder that has stopped being interesting is just
   gone; nothing records it.
+
+Snapshots and previews (`SNAPSHOT_*`, `Preview_*`) are the one kind of file
+intake *never* copies — not with their session, not on their own. The plan
+lists them under `non-science left at source` so you see them before you
+clear the import area; a keeper goes here by hand.
 
 ## Where the knobs live
 

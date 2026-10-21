@@ -349,3 +349,26 @@ def test_projected_preflight_missing_target_tells_the_user_what_to_do():
 
     assert verdict == "fail"
     assert "did you mean 'IC_5148'" in reasons[0] and '"IC 5146 <common name>"' in reasons[0]
+
+
+def test_non_science_lines_groups_snapshots_by_source_and_folder():
+    from intake import non_science_lines
+
+    scans = {
+        "mele2": {
+            "non_science": [
+                {"relpath": "$$TARGETNAME$$/SNAPSHOT_a.fits"},
+                {"relpath": "$$TARGETNAME$$/SNAPSHOT_b.fits"},
+                {"relpath": "2026-06-07/SNAPSHOT/SNAPSHOT_c.fits"},
+            ]
+        },
+        "mele1": {"non_science": [{"relpath": "SNAPSHOT_top.fits"}]},
+        "air": {"non_science": []},
+    }
+
+    assert non_science_lines(scans) == [
+        ("mele1  ./", 1),
+        ("mele2  $$TARGETNAME$$/", 2),
+        ("mele2  2026-06-07/SNAPSHOT/", 1),
+    ]
+    assert non_science_lines({"air": {"non_science": []}}) == []

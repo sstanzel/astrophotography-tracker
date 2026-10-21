@@ -25,6 +25,7 @@ Usage:
 """
 
 import argparse
+import collections
 import datetime as dt
 import hashlib
 import os
@@ -1219,6 +1220,20 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
 # ==========================================================================
 # Plan rendering
 # ==========================================================================
+def non_science_lines(scans: dict[str, dict]) -> list[tuple[str, int]]:
+    """Snapshots/previews per (source, folder) — files intake deliberately never copies.
+
+    Returns:
+        [("<source>  <folder>/", count)] sorted by source then folder; empty
+        when no source holds any.
+    """
+    counts: collections.Counter = collections.Counter()
+    for sid in sorted(scans):
+        for rec in scans[sid].get("non_science", []):
+            counts[(sid, os.path.dirname(rec["relpath"]) or ".")] += 1
+    return [(f"{sid}  {folder}/", n) for (sid, folder), n in sorted(counts.items())]
+
+
 def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     """Print the full intake plan; return nonzero when the equation breaks."""
     settings = cfg["settings"]
@@ -1379,6 +1394,17 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             ),
         )
         for line, n in by_key:
+            print(f"  {line}  ({n:,} file(s))")
+
+    ns_lines = non_science_lines(scans)
+    if ns_lines:
+        total = sum(n for _l, n in ns_lines)
+        print(
+            f"\nnon-science left at source — {total:,} snapshot/preview file(s) intake never "
+            f"copies; park any keeper in the Test Snapshot Library, the rest go when you clear "
+            f"the import area"
+        )
+        for line, n in ns_lines:
             print(f"  {line}  ({n:,} file(s))")
 
     if plan["unmapped"]:
