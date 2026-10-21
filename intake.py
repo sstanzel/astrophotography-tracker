@@ -57,9 +57,6 @@ from intake_scan import (  # noqa: E402
 )
 
 VALID_LAYOUTS = ("asiair", "nina", "dslr")
-# A cooled dark set whose mean sits closer than this to a temperature-bin edge
-# gets an attention line: a degree of drift would have filed it in the next bin.
-TEMP_EDGE_MARGIN_C = 1.0
 VALID_HASHES = ("sha256", "sha1", "md5")
 DEFAULT_LEDGER_NAME = "intake_ledger.db"
 
@@ -419,6 +416,12 @@ def show_config(cfg: dict, config_path: str) -> None:
             note = "" if os.path.isdir(s["logs"]) else "  (NOT FOUND)"
             print(f"      logs: {s['logs']}{note}")
 
+    bins = cfg.get("dark_bins") or intake_scan.DEFAULT_DARK_BINS
+    print(
+        f"\nDark temperature bins ({intake_scan.DARK_BINS_FILE} [dark_bins]): every "
+        f"{bins['step_c']:g} °C, frames within ±{bins['tolerance_c']:g} °C, "
+        f"edge warning under {bins['edge_warn_c']:g} °C"
+    )
     print(f"\nRig mappings ({len(cfg['rigs'])}):")
     for r in cfg["rigs"]:
         span = ""
@@ -1003,8 +1006,13 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
             # already in the host's Flat folders is 'already' (hand-filed).
             sess["status"] = "new"
             n = sum(h["count"] for h in sess["hosted_sets"])
+            parts = []
+            if sess["lights"]:
+                parts.append(f"{len(sess['lights'])} light(s)")
+            if n:
+                parts.append(f"{n} flats/dark-flats")
             sess["status_note"] = (
-                f"{n} flats/dark-flats → existing library session (preflight merges)"
+                f"{' + '.join(parts)} → existing library session (preflight merges)"
             )
             _decide_files(
                 sess,
@@ -1071,16 +1079,20 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                 # Hand-filed before intake existed; its logs stay at the
                 # import area — intake never writes into the library.
                 sess["status_note"] += f" · {len(sess['logs'])} log(s) stay at source"
-            # Flats that rode along with an already-filed session but are not
-            # in its library folder (hand-filed without them, or shot later):
-            # split them off into a calibration-only entry preflight merges.
+            # Frames that belong to an already-filed session but are not in
+            # its library folder — flats hand-filed without them or shot
+            # later, lights recovered after filing (a retargeted stray) —
+            # split off into a merge entry under the library name; preflight
+            # merges it. Lights are matched by capture time, never by name.
             present = library_flat_basenames(existing)
             missing = [
                 r
                 for r in sess["flats"] + sess["darkflats"]
                 if os.path.basename(r["relpath"]) not in present
             ]
-            if missing:
+            _n, lib_sigs = library_light_signature(existing)
+            missing_lights = [r for r in sess["lights"] if r["sig"] not in lib_sigs]
+            if missing or missing_lights:
                 lib_name = os.path.basename(existing)
                 extra = next(
                     (
@@ -1105,22 +1117,29 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                         "date_dir_mismatches": 0,
                     }
                     plan["sessions"].append(extra)
-                extra["hosted_sets"].append(
-                    {
-                        "night": sess["night"],
-                        "label": "same night",
-                        "count": len(missing),
-                        "gap_days": 0,
-                        "host_has_flats": bool(present),
-                    }
-                )
-                for r in missing:
-                    extra["flats" if r["kind"] == "flat" else "darkflats"].append(r)
-                sess["flats"] = [r for r in sess["flats"] if r not in missing]
-                sess["darkflats"] = [r for r in sess["darkflats"] if r not in missing]
-                sess[
-                    "status_note"
-                ] += f" · {len(missing)} flats/dark-flats not filed → offered below"
+                if missing:
+                    extra["hosted_sets"].append(
+                        {
+                            "night": sess["night"],
+                            "label": "same night",
+                            "count": len(missing),
+                            "gap_days": 0,
+                            "host_has_flats": bool(present),
+                        }
+                    )
+                    for r in missing:
+                        extra["flats" if r["kind"] == "flat" else "darkflats"].append(r)
+                    sess["flats"] = [r for r in sess["flats"] if r not in missing]
+                    sess["darkflats"] = [r for r in sess["darkflats"] if r not in missing]
+                    sess[
+                        "status_note"
+                    ] += f" · {len(missing)} flats/dark-flats not filed → offered below"
+                if missing_lights:
+                    extra["lights"].extend(missing_lights)
+                    sess["lights"] = [r for r in sess["lights"] if r not in missing_lights]
+                    sess[
+                        "status_note"
+                    ] += f" · {len(missing_lights)} light(s) not filed → offered below"
             continue
 
         sess["status"] = "new"
@@ -1198,7 +1217,8 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
     # reported, with the reason. Decisions per file follow the session rules;
     # a set already in a library is 'already', a partly-filed one merges.
     plan["cal_sets"], plan["cal_reported"] = [], []
-    for entry in calibration_sets(plan["calibration"], cfg["rigs"]):
+    bins = cfg.get("dark_bins") or intake_scan.DEFAULT_DARK_BINS
+    for entry in calibration_sets(plan["calibration"], cfg["rigs"], bins):
         if not entry["destination"]:
             plan["cal_reported"].append(entry)
             continue
@@ -1231,7 +1251,7 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                 f"{entry['name']}: re-importing {gone_reimport} vanished file(s) (--reimport)"
             )
         margin = entry["temp_margin"]
-        if decisions["copy"] and margin is not None and margin < TEMP_EDGE_MARGIN_C:
+        if decisions["copy"] and margin is not None and margin < bins["edge_warn_c"]:
             attention.append(
                 f"{entry['name']}: this set's mean temperature ({entry['temp']}C) is only "
                 f"{margin:g}°C from the edge of its temperature bin — confirm the bin before --apply"
@@ -1380,7 +1400,7 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             new_sessions += 1
             if sess.get("calibration_only"):
                 print(
-                    f"\n  {sess['name']}    flats for an EXISTING library session (preflight merges)"
+                    f"\n  {sess['name']}    frames for an EXISTING library session (preflight merges)"
                 )
             else:
                 print(f"\n  {sess['name']}    new session folder")
@@ -1413,7 +1433,7 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             if counts["already"]:
                 print(f"      already    {counts['already']:,} file(s) in the library session")
             if sess.get("calibration_only"):
-                print("      preflight  merges the Flat folder(s) into the library session")
+                print("      preflight  merges the staged folder(s) into the library session")
                 continue
             stamps = f"{sess['name']} notes.toml"
             if settings["pxiproject_template"]:
@@ -1772,7 +1792,7 @@ def run_apply(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
             f"(ledger run {run_id})"
         )
         if sess.get("calibration_only"):
-            print("      staged for merge — preflight --apply moves the Flat folder(s) in")
+            print("      staged for merge — preflight --apply moves the frames in")
             continue
         if sess.get("cal_set"):
             print(
@@ -1884,6 +1904,7 @@ def main() -> None:
     args = ap.parse_args()
 
     cfg = load_intake_config(args.config)
+    cfg["dark_bins"] = intake_scan.load_dark_bins()
     if args.show_config:
         show_config(cfg, args.config)
         return

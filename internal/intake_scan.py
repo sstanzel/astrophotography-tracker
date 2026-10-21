@@ -21,6 +21,7 @@ import datetime as dt
 import os
 import re
 import sys
+import tomllib
 import zoneinfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -792,42 +793,83 @@ TEMP_BIN_STEP_C = 5
 # A cooled sensor holds its setpoint within a few degrees across a set; a
 # spread wider than this means no cooling was running → the "ambient" folder,
 # which the library scan treats as matching lights at any temperature.
-AMBIENT_SPAN_C = 10
+# Dark-library temperature bins — policy lives in calibration_thresholds.toml
+# [dark_bins] (decided 2026-10-20): a dark set files under the step_c bin
+# nearest its mean when EVERY frame is within tolerance_c of that bin; a set
+# that drifts more is reported, never filed — the `ambient` folder is a hand
+# decision, not an automatic one. edge_warn_c: attention line when the mean
+# sits that close to a bin edge.
 LIBRARY_CAL_ROOT = "_Calibration Library"
 
+DEFAULT_DARK_BINS = {"step_c": 5.0, "tolerance_c": 3.0, "edge_warn_c": 1.0}
+DARK_BINS_FILE = "calibration_thresholds.toml"
 
-def temperature_folder(temps: list[float]) -> str | None:
+
+def load_dark_bins(path: str | None = None) -> dict:
+    """The [dark_bins] policy from calibration_thresholds.toml, defaults filled in.
+
+    Args:
+        path: the toml file (default: _organization/calibration_thresholds.toml).
+            A missing file or section means the defaults.
+
+    Raises:
+        SystemExit: on a value that is not a positive number.
+    """
+    path = path or astro_config.org_path(DARK_BINS_FILE)
+    bins = dict(DEFAULT_DARK_BINS)
+    if not os.path.exists(path):
+        return bins
+    with open(path, "rb") as fh:
+        raw = tomllib.load(fh).get("dark_bins", {})
+    for key in bins:
+        if key in raw:
+            value = raw[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                raise SystemExit(f"{path}: [dark_bins] {key} must be a positive number")
+            bins[key] = float(value)
+    return bins
+
+
+def temperature_bin(temps: list[float], bins: dict | None = None) -> float | None:
+    """The bin centre nearest the mean, or None when no frame carried a temperature."""
+    if not temps:
+        return None
+    step = (bins or DEFAULT_DARK_BINS)["step_c"]
+    mean = sum(temps) / len(temps)
+    return round(mean / step) * step
+
+
+def temperature_folder(temps: list[float], bins: dict | None = None) -> str | None:
     """Name the library temperature folder a dark set belongs in.
 
     Args:
         temps: per-frame sensor temperatures (°C) of one calibration set.
+        bins: the [dark_bins] policy (defaults when None).
 
     Returns:
-        '-20C'-style bin of the mean, 'ambient' when the spread exceeds
-        AMBIENT_SPAN_C, or None when no frame carried a temperature.
+        '-20C'-style bin, or None when no frame carried a temperature or any
+        frame sits more than tolerance_c from the bin — such a set is not
+        filed automatically (see calibration_reason()).
     """
-    if not temps:
+    bins = bins or DEFAULT_DARK_BINS
+    centre = temperature_bin(temps, bins)
+    if centre is None or any(abs(t - centre) > bins["tolerance_c"] for t in temps):
         return None
-    if max(temps) - min(temps) > AMBIENT_SPAN_C:
-        return "ambient"
-    mean = sum(temps) / len(temps)
-    binned = int(round(mean / TEMP_BIN_STEP_C)) * TEMP_BIN_STEP_C
-    return f"{binned}C"
+    return f"{centre:g}C"
 
 
-def temperature_margin(temps: list[float]) -> float | None:
-    """How far (°C) a cooled set's mean sits from the nearest temperature-bin edge.
+def temperature_margin(temps: list[float], bins: dict | None = None) -> float | None:
+    """How far (°C) a set's mean sits from the nearest temperature-bin edge.
 
-    Bins are TEMP_BIN_STEP_C wide, so the edge is half a step from the bin
-    centre; a small margin means a degree of drift would have binned the set
-    elsewhere — worth a look before it is filed. None for an uncooled
-    (ambient) set or one with no temperatures.
+    Bins are step_c wide, so the edge is half a step from the centre; a small
+    margin means a degree of drift would have binned the set elsewhere — worth
+    a look before it is filed. None when the set has no bin.
     """
-    if not temps or max(temps) - min(temps) > AMBIENT_SPAN_C:
+    bins = bins or DEFAULT_DARK_BINS
+    if temperature_folder(temps, bins) is None:
         return None
     mean = sum(temps) / len(temps)
-    centre = int(round(mean / TEMP_BIN_STEP_C)) * TEMP_BIN_STEP_C
-    return round(TEMP_BIN_STEP_C / 2 - abs(mean - centre), 2)
+    return round(bins["step_c"] / 2 - abs(mean - temperature_bin(temps, bins)), 2)
 
 
 def gain_folder(gain: str) -> str | None:
@@ -839,7 +881,9 @@ def gain_folder(gain: str) -> str | None:
     return None
 
 
-def calibration_destination(entry: dict, temps: list[float], rigs: list[dict]) -> str | None:
+def calibration_destination(
+    entry: dict, temps: list[float], rigs: list[dict], bins: dict | None = None
+) -> str | None:
     """Where a reported dark/bias set belongs in the library, if derivable.
 
     Mirrors the trees the library scan reads back —
@@ -868,14 +912,16 @@ def calibration_destination(entry: dict, temps: list[float], rigs: list[dict]) -
         return f"{LIBRARY_CAL_ROOT}/Bias/{camera}/{gain}/{night}/"
     if entry["kind"] != "dark" or entry["unit"] != "s":
         return None
-    temp = temperature_folder(temps)
+    temp = temperature_folder(temps, bins)
     if temp is None:
         return None
     exposure = f"{float(entry['exp']):g}s"
     return f"{LIBRARY_CAL_ROOT}/Dark/{camera}/{temp}/{gain}/{exposure}/Dark {night}/"
 
 
-def calibration_reason(entry: dict, temps: list[float], rigs: list[dict]) -> str:
+def calibration_reason(
+    entry: dict, temps: list[float], rigs: list[dict], bins: dict | None = None
+) -> str:
     """Why a reported set has no library destination (empty when it has one)."""
     rig, _ = resolve_rig(rigs, entry["source"], entry["cam"], entry["night"])
     if rig is None:
@@ -888,12 +934,22 @@ def calibration_reason(entry: dict, temps: list[float], rigs: list[dict]) -> str
         return f"{entry['kind']} frames are not library material"
     if entry["unit"] != "s":
         return "millisecond exposure — a dark-flat whose flats never arrived, not library material"
-    if temperature_folder(temps) is None:
+    if not temps:
         return "no temperature in the frame names"
+    bins = bins or DEFAULT_DARK_BINS
+    if temperature_folder(temps, bins) is None:
+        centre = temperature_bin(temps, bins)
+        return (
+            f"frames drift more than ±{bins['tolerance_c']:g} °C from the {centre:g}C bin "
+            f"({min(temps):g}…{max(temps):g}C) — unstable cooling: drop the set, or file it "
+            f"by hand under …/ambient/"
+        )
     return ""
 
 
-def calibration_sets(records: list[dict], rigs: list[dict] | None = None) -> list[dict]:
+def calibration_sets(
+    records: list[dict], rigs: list[dict] | None = None, bins: dict | None = None
+) -> list[dict]:
     """Summarize library-calibration records (darks/bias) into display sets.
 
     Grouped by (source, camera, kind, exposure, gain, night) — deliberately
@@ -906,6 +962,7 @@ def calibration_sets(records: list[dict], rigs: list[dict] | None = None) -> lis
             tagged with its source id).
         rigs: parsed [[rig]] blocks; when given, each set also carries a
             'destination' (see calibration_destination()), else None.
+        bins: the [dark_bins] policy (defaults when None).
 
     Returns:
         One dict per set, with count/bytes/temp range (+ destination), sorted
@@ -945,9 +1002,11 @@ def calibration_sets(records: list[dict], rigs: list[dict] | None = None) -> lis
         temps = entry.pop("_temps")
         raw = entry.pop("_raw")
         if rigs is not None:
-            entry["destination"] = calibration_destination({**entry, **raw}, temps, rigs)
-            entry["reason"] = calibration_reason({**entry, **raw}, temps, rigs)
-            entry["temp_margin"] = temperature_margin(temps) if entry["kind"] == "dark" else None
+            entry["destination"] = calibration_destination({**entry, **raw}, temps, rigs, bins)
+            entry["reason"] = calibration_reason({**entry, **raw}, temps, rigs, bins)
+            entry["temp_margin"] = (
+                temperature_margin(temps, bins) if entry["kind"] == "dark" else None
+            )
         if not temps:
             entry["temp"] = "?"
         elif min(temps) == max(temps):

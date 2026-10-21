@@ -201,3 +201,64 @@ def test_file_calibration_set_moves_then_merges_and_prunes_staging(tmp_path):
     lines, verb = file_calibration_set(str(cal_root / rel), rel, str(lib))
     assert verb == "MERGED" and len(os.listdir(lib / SET)) == 3
     assert "set already existed" in lines[0]
+
+
+def test_load_dark_bins_reads_the_section_and_fills_defaults(tmp_path):
+    toml = tmp_path / "calibration_thresholds.toml"
+    toml.write_text("[dark_bins]\nstep_c = 5\ntolerance_c = 2\n", encoding="utf-8")
+    assert intake_scan.load_dark_bins(str(toml)) == {
+        "step_c": 5.0,
+        "tolerance_c": 2.0,
+        "edge_warn_c": 1.0,
+    }
+    assert intake_scan.load_dark_bins(str(tmp_path / "missing.toml")) == (
+        intake_scan.DEFAULT_DARK_BINS
+    )
+    toml.write_text("[dark_bins]\ntolerance_c = 0\n", encoding="utf-8")
+    try:
+        intake_scan.load_dark_bins(str(toml))
+    except SystemExit as exc:
+        assert "tolerance_c" in str(exc)
+    else:
+        raise AssertionError("a non-positive tolerance must be refused")
+
+
+def test_decide_reports_a_drifting_set_instead_of_filing_it(tmp_path, monkeypatch):
+    cfg = make_env(tmp_path, monkeypatch, n_lights=0)
+    src = tmp_path / "device"
+    for i, temp in enumerate(("-14.4", "-9.9", "-10.0")):
+        write_file(str(src / "Autorun" / "Dark" / DARK.format(mm=i, temp=temp, i=i)))
+
+    ctx = intake.decide(cfg, make_args(apply=False), scan_all(cfg))
+
+    assert ctx["plan"]["cal_sets"] == []
+    (entry,) = ctx["plan"]["cal_reported"]
+    assert "drift more than ±3 °C from the -10C bin" in entry["reason"]
+
+
+def test_decide_offers_recovered_lights_of_a_filed_session_for_merge(tmp_path, monkeypatch):
+    from test_intake_hosting import HOST, _env_with_library_host
+
+    cfg, host = _env_with_library_host(tmp_path, monkeypatch)
+    src = tmp_path / "device"
+    filed = "Light_M 5_300.0s_Bin1_2600MC_gain100_20260710-220000_-4.0C_0001.fit"  # in the host
+    recovered = "Light_M 5_300.0s_Bin1_2600MC_gain100_20260710-221000_-4.0C_0002.fit"
+    for name in (filed, recovered):
+        write_file(str(src / "Autorun" / "Light" / "M 5" / name))
+
+    ctx = intake.decide(cfg, make_args(), scan_all(cfg))
+
+    by_name = {s["name"]: s for s in ctx["plan"]["sessions"]}
+    already = by_name[HOST] if by_name[HOST]["status"] == "already" else None
+    merge = next(s for s in ctx["plan"]["sessions"] if s.get("calibration_only"))
+    assert already is not None or any(
+        "1 light(s) not filed → offered below" in s["status_note"] for s in ctx["plan"]["sessions"]
+    )
+    light_files = [f for f in merge["files"] if f["label"] == "lights"]
+    assert [f["dest_rel"] for f in light_files] == [f"{HOST}/Light/{recovered}"]
+    assert light_files[0]["decision"] == "copy"
+    assert merge["status_note"].startswith("1 light(s) + 4 flats/dark-flats")
+
+    assert intake.run_apply(cfg, make_args(), scan_all(cfg), ctx) == 0
+    assert os.path.exists(tmp_path / "staging" / HOST / "Light" / recovered)
+    assert len(os.listdir(host / "Light")) == 1  # intake never wrote into the library

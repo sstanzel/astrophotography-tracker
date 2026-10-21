@@ -302,19 +302,24 @@ camera folder is in `sensor_values/` (WARN otherwise) and that every frame is
 a dark/bias of the gain and exposure the path names (ERROR otherwise).
 
 The tree is `Dark/{Camera}/{Temp}/{Gain}/{Exp}/Dark {night}/` and
-`Bias/{Camera}/{Gain}/{night}/`. The temperature folder is the set's mean
-rounded to the nearest 5 °C (`-20C`, `-10C`, `0C`); a set whose frames
-spread more than 10 °C was uncooled and goes under `ambient`, which coverage
-treats as matching any light temperature. A cooled set whose mean sits
-within 1 °C of a bin edge gets an attention line — look before `--apply`,
-and move it by hand afterwards if you know better. A set already in a
-library (every file present by name) reports `already in library`; a
-partly-present one copies the missing files and merges.
+`Bias/{Camera}/{Gain}/{night}/`. The temperature folder follows the
+`[dark_bins]` policy in `_organization/calibration_thresholds.toml`
+(`--show-config` prints it): the set's mean rounded to the nearest `step_c`
+(5 → `-20C`, `-10C`, `0C`), accepted only when **every** frame is within
+`tolerance_c` (3) of that bin. A set that drifts more is never filed
+automatically — it stays `reported only` with the range, for you to drop or
+file by hand under `…/ambient/` (which coverage treats as matching any light
+temperature). A set whose mean sits within `edge_warn_c` (1) of a bin edge
+gets an attention line — look before `--apply`. Tighten `tolerance_c` as
+cooling gets steadier. A set already in a library (every file present by
+name) reports `already in library`; a partly-present one copies the missing
+files and merges.
 
 Sets with no derivable destination stay in a `calibration — reported only`
-block with the reason: no `[[rig]]` for the camera, an unreadable gain, or a
-millisecond exposure (a dark-flat whose flats never arrived — not library
-material; leave it or add an `[[ignore]]`).
+block with the reason: no `[[rig]]` for the camera, an unreadable gain, a
+temperature drift past the tolerance, or a millisecond exposure (a dark-flat
+whose flats never arrived — not library material; leave it or add an
+`[[ignore]]`).
 
 After filing:
 

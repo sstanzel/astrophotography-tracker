@@ -159,6 +159,13 @@ snapshots and already-filed library sessions are never touched (a filed
 session is refused; see docs/BACKLOG.md). A staged session's folder is
 renamed along with its frames.
 
+A frame recovered after its session was filed — the usual case, a
+retargeted stray — is picked up by the next plan: the session reports
+`already in library · 1 light(s) not filed → offered below`, the frame is
+staged under the session's name and `preflight.py --apply` merges it in,
+matched by capture time so a duplicate under another name is refused. The
+same path carries flats a hand-filed session lacked.
+
 One thing the frames do *not* control: the `_adjacent` suffix on a session
 name comes from the rig's `adjacent = true` in intake.toml. Renaming
 `M_12 adjacent` to `M 12` on that rig changes the frames' label, not the
@@ -239,7 +246,8 @@ session. Since 2026-10-20 they travel the same road as sessions anyway:
    `_Calibration Library/Dark/<Camera>/<Temp>/<Gain>/<Exp>/Dark <night>/` or
    `_Calibration Library/Bias/<Camera>/<Gain>/<night>/` — with the camera
    resolved through the rig table and the temperature bin from the frames'
-   mean (`-20C`, `-10C`, `0C`, or `ambient` for an uncooled spread).
+   mean (`-20C`, `-10C`, `0C`), accepted only when every frame is within the
+   tolerance set in `calibration_thresholds.toml` `[dark_bins]` (±3 °C).
 2. **`--apply` stages the set at that same path under staging** (hash-verified,
    in the ledger). Intake still never writes into a library.
 3. **Preflight files it** (`FILED`), or merges it into a set folder the
@@ -252,9 +260,11 @@ session. Since 2026-10-20 they travel the same road as sessions anyway:
 A set already in the library reports `already in library` and copies
 nothing; a set whose mean temperature sits within a degree of a bin edge
 gets an attention line, because a degree of drift would have filed it next
-door. A set with no derivable destination — a camera with no rig, an
-unreadable gain, or a millisecond exposure, which is a dark-flat whose flats
-never arrived — stays `reported only` with that reason.
+door. A set with no derivable destination stays `reported only` with that
+reason: a camera with no rig, an unreadable gain, a millisecond exposure
+(a dark-flat whose flats never arrived), or frames that drift past the
+tolerance — unstable cooling, which you drop or file by hand under
+`…/ambient/`; the tracker never guesses `ambient` for you.
 
 ## Where the knobs live
 

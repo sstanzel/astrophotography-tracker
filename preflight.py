@@ -42,6 +42,9 @@ import astro_config  # noqa: E402
 from scan import SESSION_RE, parse_target_folder, target_base, walk_fits  # noqa: E402
 from fits_parser import frame_kind, safe, exposure_seconds, is_non_science  # noqa: E402
 from fits_parser import parse as parse_fits  # noqa: E402
+from intake_scan import frame_timestamp  # noqa: E402
+
+LIGHT_DIRNAME = "Light"
 
 # Session date is the local civil evening; UTC frame stamps can roll past
 # midnight, so anything within one day of the folder date is normal.
@@ -191,16 +194,47 @@ def calibration_folders(spath: str) -> list[str]:
     )
 
 
-def is_calibration_only(spath: str) -> bool:
-    """True for a staged folder holding only Flat folders (intake's hosted flats)."""
+def merge_folders(spath: str) -> list[str]:
+    """The folders a merge entry may carry: `Light` plus the Flat folders."""
+    folders = calibration_folders(spath)
+    if os.path.isdir(os.path.join(spath, LIGHT_DIRNAME)):
+        folders.insert(0, LIGHT_DIRNAME)
+    return folders
+
+
+def is_merge_only(spath: str) -> bool:
+    """True for a staged folder holding only Light/Flat folders — intake's merge
+    entry for a session already in the library (hosted flats, recovered lights):
+    no notes, no project, nothing a new session would be stamped with."""
     entries = [e for e in os.listdir(spath) if not e.startswith(".")]
-    return bool(entries) and all(e in calibration_folders(spath) for e in entries)
+    return bool(entries) and all(e in merge_folders(spath) for e in entries)
+
+
+is_calibration_only = is_merge_only  # former name; the flats-only case is a merge entry
+
+
+def merge_light_clashes(spath: str, target_session: str) -> int:
+    """Staged lights already in the library session BY CAPTURE TIME (any name)."""
+    staged_dir = os.path.join(spath, LIGHT_DIRNAME)
+    if not os.path.isdir(staged_dir):
+        return 0
+    library_times = set()
+    for _root, _dirs, files in os.walk(os.path.join(target_session, LIGHT_DIRNAME)):
+        for f in files:
+            m = parse_fits(f)
+            if m is not None:
+                library_times.add(frame_timestamp(m))
+    return sum(
+        1
+        for f in os.listdir(staged_dir)
+        if (m := parse_fits(f)) is not None and frame_timestamp(m) in library_times
+    )
 
 
 def _staged_files(spath: str) -> list[str]:
-    """Relative paths of every file under a staged folder's Flat folders."""
+    """Relative paths of every file under a staged folder's merge folders."""
     out = []
-    for folder in calibration_folders(spath):
+    for folder in merge_folders(spath):
         for root, _dirs, files in os.walk(os.path.join(spath, folder)):
             for f in files:
                 if not f.startswith("."):
@@ -216,14 +250,14 @@ def merge_file_clashes(spath: str, target_session: str) -> list[str]:
 
 
 def merge_calibration(spath: str, target_session: str) -> list[str]:
-    """Move a calibration-only staged folder's Flat folders into the library session.
+    """Move a merge entry's Light/Flat folders into the library session.
 
-    A Flat folder the session lacks moves whole; one it already has (a
-    hand-filed partial set) receives the staged files one by one. The staged
-    folder is removed once empty. Returns action-log lines.
+    A folder the session lacks moves whole; one it already has (Light, or a
+    hand-filed partial flat set) receives the staged files one by one. The
+    staged folder is removed once empty. Returns action-log lines.
     """
     lines: list[str] = []
-    for folder in calibration_folders(spath):
+    for folder in merge_folders(spath):
         src, dst = os.path.join(spath, folder), os.path.join(target_session, folder)
         if not os.path.exists(dst):
             shutil.move(src, dst)
@@ -415,12 +449,19 @@ def check_session(
         lookup_tok = target_tok[: -len(ADJACENT_SUFFIX)]
     suffix_note = " (adjacent-field session → base target)" if lookup_tok != target_tok else ""
     tfolder = targets.get(lookup_tok)
-    merge = is_calibration_only(spath)
+    merge_only = is_merge_only(spath)
+    has_lights = os.path.isdir(os.path.join(spath, LIGHT_DIRNAME))
+    # A stamp-less folder (Light/Flat folders only) MERGES when the library
+    # already has this session — intake's hosted flats and recovered lights,
+    # or a hand-dropped top-up. With lights and no library session it is
+    # simply a new session; flats alone with no session to join is an error.
+    merge = merge_only and not has_lights
     if tfolder is not None:
         dest = tfolder
         infos.append(f"destination: {tfolder}/{suffix_note}")
         existing = os.path.join(library_root, tfolder, sname)
-        if merge and os.path.isdir(existing):
+        if merge_only and os.path.isdir(existing):
+            merge = True
             # Intake staged flats for a session already in the library: the
             # Flat folders merge into it (file by file when the folder is
             # already there) instead of colliding.
@@ -430,15 +471,27 @@ def check_session(
                     f"merge collision: {len(clashes)} file(s) already in {tfolder}/{sname}, "
                     f"e.g. {clashes[0]}"
                 )
+            same_time = merge_light_clashes(spath, existing)
+            if same_time:
+                errors.append(
+                    f"merge collision: {same_time} staged light(s) already in {tfolder}/{sname} "
+                    f"by capture time (a duplicate under another name)"
+                )
+            n_lights = (
+                len(os.listdir(os.path.join(spath, LIGHT_DIRNAME)))
+                if os.path.isdir(os.path.join(spath, LIGHT_DIRNAME))
+                else 0
+            )
             infos.append(
-                f"merge: {len(calibration_folders(spath))} Flat folder(s) → existing session"
+                f"merge: {n_lights} light(s) + {len(calibration_folders(spath))} Flat folder(s) "
+                f"→ existing session"
             )
         elif merge:
-            errors.append(f"calibration-only folder but {tfolder}/{sname} is not in the library")
+            errors.append(f"merge-only folder but {tfolder}/{sname} is not in the library")
         elif os.path.isdir(existing):
             errors.append(f"collision: {tfolder}/{sname} already exists in the library")
     elif merge:
-        errors.append(f"calibration-only folder but target {lookup_tok!r} has no library folder")
+        errors.append(f"merge-only folder but target {lookup_tok!r} has no library folder")
     elif lookup_tok in reg_targets:
         dest = reg_targets[lookup_tok]
         infos.append(f"destination: {dest}/ (created from the registry){suffix_note}")
@@ -650,7 +703,7 @@ def main() -> None:
 
         if args.apply and dest and not errors and (not warnings or args.force):
             tdir = os.path.join(args.library, dest)
-            if is_calibration_only(spath):
+            if is_merge_only(spath):
                 log_lines.extend(merge_calibration(spath, os.path.join(tdir, sname)))
                 n_filed += 1
                 print(f"    MERGED → {dest}/{sname}")

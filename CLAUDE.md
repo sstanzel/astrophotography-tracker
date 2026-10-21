@@ -166,9 +166,14 @@ Key files in `_organization/tracker/`:
   ledgered, deduped against every mounted library's set folder (`already`
   per file; partial sets merge), and filed by preflight (`FILED`/`MERGED`;
   camera checked against sensor_values, frames against the path's
-  gain/exposure). A cooled set within 1 °C of a temperature-bin edge gets an
-  attention line; millisecond darks and unmapped cameras stay `reported only`
-  with the reason. Tests in `tracker/tests/` (pytest, 199).
+  gain/exposure). Temperature bins follow `calibration_thresholds.toml`
+  `[dark_bins]` (step 5, tolerance ±3, edge warning 1 — decided 2026-10-20):
+  a set drifting past the tolerance is reported, never auto-filed as
+  `ambient`; millisecond darks and unmapped cameras stay `reported only`
+  with the reason. **Recovered frames of a filed session** (a retargeted
+  stray; lights matched by capture time, flats by name) become a merge entry
+  under the session's name — stamp-less Light/Flat folders — that preflight
+  merges (`MERGED`; a same-capture-time duplicate is refused). Tests in `tracker/tests/` (pytest, 199).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former
