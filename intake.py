@@ -548,6 +548,11 @@ def run_census(cfg: dict, args) -> None:
 # ==========================================================================
 # Library dedupe index + preflight projection
 # ==========================================================================
+def unmounted_labels(lib_index: dict) -> list[str]:
+    """Labels of configured libraries that are not mounted right now."""
+    return [label for label, _path, mounted in lib_index["libraries"] if not mounted]
+
+
 def build_library_index() -> dict:
     """Index every session folder in every mounted configured library.
 
@@ -984,6 +989,11 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
     host_unattached(plan, lib_index["names"], library_has_flats)
 
     attention: list[str] = []
+    for label in unmounted_labels(lib_index):
+        attention.append(
+            f"library {label} is NOT MOUNTED — its sessions are invisible to dedupe: a night "
+            f"already filed there would be planned (and copied) as new"
+        )
     for sid, scan in sorted(scans.items()):
         if scan.get("logs_dir_missing"):
             attention.append(f"{sid}: configured logs folder not found: {scan['logs_dir_missing']}")
@@ -1581,6 +1591,13 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     if ctx["unconfigured"]:
         print("ERROR unconfigured folders under the import root (see above) — --apply is blocked")
         return 1
+    unmounted = unmounted_labels(ctx["lib_index"])
+    if args.apply and unmounted and not getattr(args, "unmounted_ok", False):
+        print(
+            f"ERROR library {', '.join(unmounted)} not mounted — dedupe is blind to its sessions; "
+            f"mount it, or add --unmounted-ok to copy anyway (on record in the action log)"
+        )
+        return 1
     return 0
 
 
@@ -1751,6 +1768,11 @@ def run_apply(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     run_id = intake_ledger.begin_run(con, " ".join(sys.argv[1:]))
     print(f"\napply: ledger run {run_id}")
     log_lines: list[str] = []
+    unmounted = unmounted_labels(ctx["lib_index"])
+    if unmounted:
+        note = f"--unmounted-ok: copied with library {', '.join(unmounted)} NOT MOUNTED"
+        print(f"apply: {note}")
+        log_lines.append(f"note {note}")
     n_files = n_bytes = n_failed = 0
 
     for sess in to_do:
@@ -1890,6 +1912,12 @@ def main() -> None:
         "--reimport",
         action="store_true",
         help="re-offer ledgered files whose staged/filed copy has vanished",
+    )
+    ap.add_argument(
+        "--unmounted-ok",
+        action="store_true",
+        help="with --apply: copy although a configured library is not mounted "
+        "(its sessions are invisible to dedupe — a night filed there would be copied again)",
     )
     ap.add_argument(
         "--audit",

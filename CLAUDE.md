@@ -177,7 +177,12 @@ Key files in `_organization/tracker/`:
   looks for the session in EVERY mounted library (2026-10-21): a merge goes
   to the archive when that is where the session is, and a stamped folder
   whose name exists in any library is a collision. New sessions still file
-  into `--library` (the working one). Tests in `tracker/tests/` (pytest, 199).
+  into `--library` (the working one). **Unmounted-library guard (2026-10-21):**
+  both `intake.py --apply` and `preflight.py --apply` refuse while any
+  configured library is not mounted (dedupe and the session search would be
+  blind: a night filed on Peak would be copied and filed again on Stream);
+  `--unmounted-ok` overrides and is written to the action log. Tests in
+  `tracker/tests/` (pytest, 208).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former

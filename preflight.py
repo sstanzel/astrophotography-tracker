@@ -631,12 +631,25 @@ def main() -> None:
         action="store_true",
         help="with --apply: also file sessions that only have warnings",
     )
+    ap.add_argument(
+        "--unmounted-ok",
+        action="store_true",
+        help="with --apply: file although a configured library is not mounted (a session "
+        "already filed there is invisible: its merge entry would FAIL, a duplicate would file)",
+    )
     args = ap.parse_args()
 
     if not args.staging or not os.path.isdir(args.staging):
         sys.exit(f"Staging folder not found: {args.staging}")
     if not args.library or not os.path.isdir(args.library):
         sys.exit(f"Destination library not found: {args.library}")
+    unmounted = [lib["label"] for lib in libs if not os.path.isdir(lib["path"])]
+    if args.apply and unmounted and not args.unmounted_ok:
+        sys.exit(
+            f"Library {', '.join(unmounted)} not mounted — sessions filed there are invisible "
+            f"(a merge entry for one would FAIL, a stamped duplicate would file as new); "
+            f"mount it, or add --unmounted-ok to file anyway"
+        )
 
     targets = library_target_map(args.library)
     reg_targets = {
@@ -656,6 +669,8 @@ def main() -> None:
 
     print(f"Pre-flight: {args.staging}")
     print(f"Library   : {args.library}")
+    for label in unmounted:
+        print(f"Library   : WARN {label} NOT MOUNTED — its sessions are invisible to this run")
     print(
         f"Registry  : {len(scopes)} scopes, {len(sensors)} sensors, {len(combos)} combos, "
         f"{len(targets)} library targets"
@@ -676,6 +691,10 @@ def main() -> None:
 
     n_err = n_warn = n_filed = 0
     log_lines: list[str] = []
+    if args.apply and unmounted:
+        log_lines.append(
+            f"note --unmounted-ok: filed with library {', '.join(unmounted)} NOT MOUNTED"
+        )
     entries = sorted(
         d
         for d in os.listdir(args.staging)

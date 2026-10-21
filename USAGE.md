@@ -91,7 +91,9 @@ python3 intake.py                     # THE PLAN (read-only): sessions to create
                                       #   unmapped/attention, snapshots left at source,
                                       #   and a census equation
                                       #   that accounts for every file (remainder must be 0)
-python3 intake.py --apply             # execute it: copy → hash-verify → atomic rename →
+python3 intake.py --apply             # execute it (refused while a configured library is
+                                      #   not mounted — dedupe would be blind; --unmounted-ok
+                                      #   overrides, on record): copy → hash-verify → atomic rename →
                                       #   ledger row; stamps notes.toml + the .pxiproject
                                       #   template; prints the REAL preflight verdict per session
 python3 intake.py --source air2600 --night 2026-07-08   # narrow to a source / night (--since too)
@@ -565,8 +567,8 @@ Commands at the tracker root — the ones you run:
 | Script | What it does | Key flags |
 |---|---|---|
 | `refresh.py` | The one command: scan → dashboard + xlsx → mirror | `--no-scan`, `--no-mirror`, `--notes` |
-| `intake.py` | Plan-first importer: device dumps → staged session folders (the step before preflight) | `--apply`, `--show-config`, `--reimport` |
-| `preflight.py` | Validate staged sessions; file the passing ones (merge entries go to their session in any mounted library) | `--apply`, `--force`, `--staging`, `--library` |
+| `intake.py` | Plan-first importer: device dumps → staged session folders (the step before preflight) | `--apply`, `--show-config`, `--reimport`, `--unmounted-ok` |
+| `preflight.py` | Validate staged sessions; file the passing ones (merge entries go to their session in any mounted library; `--apply` refused while a library is unmounted) | `--apply`, `--force`, `--unmounted-ok`, `--staging`, `--library` |
 | `worklist.py` | Print the Work Queue | `summary` (default) \| `capture coverage masters cull integrate restack edit all` |
 | `integration.py` | Living multi-session integrations: `new` scaffolds, `mark` records what you stacked | `new --target/--rig/--span/--goal/--built/--apply` · `mark <dir> --apply/--clear` |
 | `catalog.py` | File WBPP-built Bias/Dark masters next to their raws (rename to convention, sweep `master/`+`logs/`) | `--apply` |
