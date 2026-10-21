@@ -82,6 +82,10 @@ is your review shelf: data can sit there for a week while you decide.
 | "What's on the devices, without planning anything?" | `intake.py --census` |
 | "The plan listed a `calibration — reported only` set (library darks / bias)" | copy it by hand to the `→` folder the plan prints, then `refresh.py`; after WBPP, `catalog.py --apply` — USAGE.md "Filing library darks and bias" |
 | "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
+| "The plan listed `quarantine … light frame with no target token`" | plate-solve one frame, then `retarget.py "<folder>" --target "NGC 4406" --apply` — "A light with no target name" below |
+| "It's a test, not data (filter trial, daytime frames, a camera tried once)" | move it by hand into the Test Snapshot Library — "Parking what is not data" below |
+| "The plan listed `non-science left at source`" | nothing to do — snapshots/previews are never copied; move any you want to keep into the Test Snapshot Library, the rest go when you clear the import area |
+| "The capture software wrote the wrong target name" | `retarget.py "<folder>" --from "M_12 adjacent" --target "M 12" --apply` |
 | "Which config, sources, rigs am I actually using?" | `intake.py --show-config` |
 | "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
 | "Quick dashboard re-render after editing a manifest, nothing mounted" | `refresh.py --no-scan` (skips the notes backfill too; `--notes` forces it) |
@@ -114,6 +118,116 @@ A set whose rig has no session on or before its night stays `unattached`.
 When the host session is already in the library, intake stages the Flat
 folder under that session's name and `preflight.py --apply` merges it in.
 
+## A light with no target name
+
+NINA writes `$$TARGETNAME$$` as the folder and an empty token in the
+filename (`LIGHT__300.00s_…`) when a sequence runs with no target set, and a
+sequence's first exposure can carry no name for the same reason. Intake
+cannot file a frame it cannot name, so the plan lists them under
+`quarantine — nothing copied; fix at the source or ignore` and leaves them
+where they are. Fixing them is a three-step errand:
+
+1. **Find out what the frame shows.** Upload one frame to
+   https://nova.astrometry.net/upload (the results collect at
+   https://nova.astrometry.net/dashboard/; a free account keeps them). The
+   solution names the field's centre and the catalogued objects in it —
+   that is the target. One frame is enough: the whole folder was one
+   pointing. A *daytime* timestamp in the name (10:31, 12:00) means the
+   frames were a filter or flat test, not sky data — there is nothing to
+   solve; delete them, or park them in the Test Snapshot Library (below).
+2. **Make sure the target is in the registry** (`_organization/target
+   folders/`), creating `<catalog> <number> <common name>` if it is new.
+   `retarget.py` refuses a name the registry does not know and prints the
+   folder to create.
+3. **Write the name into the files:**
+
+```bash
+python3 retarget.py "<the folder the plan named>" --target "NGC 4406"           # preview
+python3 retarget.py "<the folder the plan named>" --target "NGC 4406" --apply
+python3 intake.py                                 # the frames now plan as an ordinary session
+```
+
+The same script changes a name that is wrong rather than missing
+(`--from "M_12 adjacent" --target "M 12"`; spaces and underscores count as
+the same), every light under a folder (`--all`), or one frame when the
+argument is a file path instead of a folder. It rewrites only the
+target token — the timestamp and every other token stay as the camera
+wrote them, so a frame already in the library is still recognized as such,
+and a source file already imported keeps its ledger row. Flats, darks,
+snapshots and already-filed library sessions are never touched (a filed
+session is refused; see docs/BACKLOG.md). A staged session's folder is
+renamed along with its frames.
+
+One thing the frames do *not* control: the `_adjacent` suffix on a session
+name comes from the rig's `adjacent = true` in intake.toml. Renaming
+`M_12 adjacent` to `M 12` on that rig changes the frames' label, not the
+session name; the preview says so. If the adjacent scope is ever aligned
+well enough to count as the main field, that is a dated change to the rig
+entry.
+
+## Parking what is not data
+
+Some of what the plan reports under `quarantine` or `unattached` is not a
+session with a naming problem — it is a filter trial, a set of daytime
+"lights" shot to see what a new filter does, a single frame from a camera
+tried once. Those have no place in the library (its totals should mean
+something), but you may want to look at them again. They go in the **Test
+Snapshot Library**, decided 2026-10-20:
+
+- **Where:** `_Test Snapshot Library`, a `_`-prefixed folder *inside* the
+  working library (path recorded in `tracker/config.toml` `[test_snapshots]`,
+  which nothing reads — it is a pointer for people). The underscore is the
+  whole mechanism: the scan skips `_`/`.` top-level folders, so nothing here
+  reaches the database, the dashboard or any total.
+- **Nothing checks against it.** Intake's quarantine, unattached and
+  already-in-library logic look only at the libraries. A set you parked and
+  also left in the import area will keep showing in the plan until you
+  clear the import area; that is intended — the import area is cleared by
+  hand after `--show-config` shows nothing unconfigured.
+- **No conventions apply inside it.** Name subfolders `<date> <what>` and
+  leave the files as the camera wrote them.
+- **In and out are hand moves.** In: Finder/`mv` from the import area or
+  staging. Out, if something turns out to be data after all: move it into
+  `_sessions to organize`, make it conform (`retarget.py` for the name),
+  `preflight.py --apply`.
+- **Delete freely.** A subfolder that has stopped being interesting is just
+  gone; nothing records it.
+
+## Snapshots and previews
+
+One rule: a FITS file whose name starts with `SNAPSHOT_` (NINA's snapshot
+button) or `Preview_` (ASIAir preview mode) is **non-science**, and every
+stage treats it the same way — it is not a frame, and nothing is ever said
+about it being unparsed:
+
+| Where it is | What happens |
+|---|---|
+| Import area, at planning | Counted in the census equation, never copied — not with its night's session, not on its own. The plan lists them under `non-science left at source` (per source and folder) so you see them before clearing the import area. |
+| A staged session (hand-dropped) | Preflight skips it: not a frame, no warning. It rides into the library with the folder. |
+| A library session, at scan | Skipped: not a frame, no Data Health finding, no total. It just takes disk. |
+
+So snapshots reach a library only by hand. A keeper goes into the Test
+Snapshot Library; the rest go when you clear the import area.
+
+## Logs
+
+Guide and sequence logs are copied with the night, not reported separately.
+Per `[[source]]`: an ASIAir keeps them in its own `log/` folder; a NINA PC
+writes PHD2's logs elsewhere, so the source names that folder with
+`logs = "Mele2_data/PHD2"` (relative to the import root; `--show-config`
+shows it and says `NOT FOUND` when it is missing). What counts as a log is
+the filename: `Autorun_Log_*`, `Plan_Log_*`, `PHD2_GuideLog_*`. PHD2's
+`DebugLog` files (tens of MB, for troubleshooting PHD2 itself) are deliberately
+not logs — they show in the census as *ignored* and stay behind.
+
+A log attaches to **that night's last session from the same source**, any
+camera — one home per night even when guiding spanned targets — and lands in
+the session's `log/` folder. A log on a night with no light session (a
+calibration-only or snapshots-only evening) is listed under `unattached` and
+stays in the import area; there is no log library. Analysis of the logs is
+not built; the `log/` folder per session is where a tool would read them
+from.
+
 ## Where the knobs live
 
 One config file per concern, all under `_organization/`:
@@ -130,7 +244,7 @@ One config file per concern, all under `_organization/`:
   `ignore_root_folders` — intake never scans it, so it would otherwise be
   silently at risk when you clear the import area by hand.
 - `tracker/config.toml` — the libraries: where Stream and Peak are mounted,
-  plus the mirror folder.
+  plus the mirror folder and the `[test_snapshots]` pointer (below).
 - The registry folders (`target folders/`, `scope_values/`, …) — the
   controlled vocabularies preflight validates against.
 

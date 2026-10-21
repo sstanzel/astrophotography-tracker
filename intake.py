@@ -25,6 +25,7 @@ Usage:
 """
 
 import argparse
+import collections
 import datetime as dt
 import hashlib
 import os
@@ -657,6 +658,16 @@ def load_registry_vocab() -> dict:
     }
 
 
+def registry_folder_hint(target_id: str) -> str:
+    """What to create so a target id is accepted: the registry folder name pattern."""
+    catalog_number = target_id.replace("_", " ")
+    return (
+        f'create the folder "{catalog_number} <common name>" in '
+        f"{astro_config.org_path('target folders')}/ "
+        f'(catalog, number, common name — like "M 81 Bodes Galaxy"), then re-run'
+    )
+
+
 def projected_preflight(
     session: dict, vocab: dict, staged_names: set[str]
 ) -> tuple[str, list[str]]:
@@ -686,12 +697,14 @@ def projected_preflight(
         reasons.append(f"destination: {dest}/")
     else:
         verdict = "fail"
-        line = f"target {base!r} not in the registry target folders/"
         import difflib
 
         close = difflib.get_close_matches(base, vocab["targets"], n=1, cutoff=0.75)
+        line = f"target {base!r} is not in the registry — "
         if close:
-            line += f" — did you mean {close[0]!r}?"
+            line += f"did you mean {close[0]!r}? Otherwise {registry_folder_hint(base)}"
+        else:
+            line += registry_folder_hint(base)
         reasons.append(line)
 
     rig = session["rig"]
@@ -1207,6 +1220,20 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
 # ==========================================================================
 # Plan rendering
 # ==========================================================================
+def non_science_lines(scans: dict[str, dict]) -> list[tuple[str, int]]:
+    """Snapshots/previews per (source, folder) — files intake deliberately never copies.
+
+    Returns:
+        [("<source>  <folder>/", count)] sorted by source then folder; empty
+        when no source holds any.
+    """
+    counts: collections.Counter = collections.Counter()
+    for sid in sorted(scans):
+        for rec in scans[sid].get("non_science", []):
+            counts[(sid, os.path.dirname(rec["relpath"]) or ".")] += 1
+    return [(f"{sid}  {folder}/", n) for (sid, folder), n in sorted(counts.items())]
+
+
 def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     """Print the full intake plan; return nonzero when the equation breaks."""
     settings = cfg["settings"]
@@ -1235,6 +1262,7 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     log_copy = 0
     total_bytes = 0
     new_sessions = 0
+    missing_targets: dict[str, int] = {}  # target id → planned sessions blocked by it
 
     for sid in sorted(scans):
         sessions = [s for s in plan["sessions"] if s["source"] == sid]
@@ -1326,6 +1354,10 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
                     f"date folder that differs from the computed civil night"
                 )
             verdict, reasons = projected_preflight(sess, ctx["vocab"], staged_names)
+            base = sess["name"].split(" ")[0]
+            base = base[: -len("_adjacent")] if base.lower().endswith("_adjacent") else base
+            if base not in ctx["vocab"]["targets"]:
+                missing_targets[base] = missing_targets.get(base, 0) + 1
             print(
                 f"      preflight (projected) {verdict}" + (f" — {reasons[0]}" if reasons else "")
             )
@@ -1364,6 +1396,17 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
         for line, n in by_key:
             print(f"  {line}  ({n:,} file(s))")
 
+    ns_lines = non_science_lines(scans)
+    if ns_lines:
+        total = sum(n for _l, n in ns_lines)
+        print(
+            f"\nnon-science left at source — {total:,} snapshot/preview file(s) intake never "
+            f"copies; park any keeper in the Test Snapshot Library, the rest go when you clear "
+            f"the import area"
+        )
+        for line, n in ns_lines:
+            print(f"  {line}  ({n:,} file(s))")
+
     if plan["unmapped"]:
         print("\nunmapped cameras — no [[rig]] entry covers these; add one to intake.toml")
         for grp in plan["unmapped"]:
@@ -1387,6 +1430,11 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
 
     if ctx["unconfigured"]:
         print_unconfigured(settings["import_root"], ctx["unconfigured"])
+
+    if missing_targets:
+        print("\nbefore --apply: these targets need a registry folder (preflight would FAIL them)")
+        for target_id, n in sorted(missing_targets.items()):
+            print(f"  {target_id}  ({n} session(s)) — {registry_folder_hint(target_id)}")
 
     n_cal = len(plan["calibration"])
     n_quar = len(plan["quarantine"])

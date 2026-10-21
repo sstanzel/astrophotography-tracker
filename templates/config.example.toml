@@ -32,3 +32,16 @@ role  = "archive"
 # (available when the libraries are dismounted). Remove this block to skip mirroring.
 [mirror]
 path = "/Users/you/Documents/Astrophotography"
+
+# Test Snapshot Library — the parking lot (decided 2026-10-20; documentation only,
+# no script reads this block). Outliers you may want to look at again but that are
+# NOT data: filter/flat tests, daytime "lights", a stray frame, a camera tried once.
+# It lives INSIDE the working library as a `_`-prefixed folder, so the scan's
+# `_`/`.` top-level skip keeps it out of the database, the dashboard and every total.
+# Rules: nothing checks against it (intake's quarantine, unattached and dedupe look
+# only at the libraries); files here need not follow any naming convention; moving
+# something in or out is a hand action (out = into staging, made to conform,
+# `preflight.py --apply`); delete a subfolder whenever it stops being interesting.
+# Name subfolders freely: `<date> <what>`.
+[test_snapshots]
+path = "/Volumes/YourSSD/Astrophotography/Current Year Library/_Test Snapshot Library"
