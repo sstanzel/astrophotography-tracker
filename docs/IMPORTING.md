@@ -87,6 +87,7 @@ is your review shelf: data can sit there for a week while you decide.
 | "The plan listed `quarantine … light frame with no target token`" | plate-solve one frame, then `retarget.py "<folder>" --target "NGC 4406" --apply` — "A light with no target name" below |
 | "It's a test, not data (filter trial, daytime frames, a camera tried once)" | move it by hand into the Test Snapshot Library — "Parking what is not data" below |
 | "The plan listed `non-science left at source`" | nothing to do — snapshots/previews are never copied; move any you want to keep into the Test Snapshot Library, the rest go when you clear the import area |
+| "NINA ran with the wrong profile — the names are `2026-10-20_22-40-37__-20.00_180.00s_0000.fits` and the plan does not list the night" | `rename.py "<folder>" --apply` — "A night NINA named with its default pattern" below |
 | "The capture software wrote the wrong target name" | `retarget.py "<folder>" --from "M_12 adjacent" --target "M 12" --apply` |
 | "Which config, sources, rigs am I actually using?" | `intake.py --show-config` |
 | "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
@@ -176,6 +177,41 @@ name comes from the rig's `adjacent = true` in intake.toml. Renaming
 session name; the preview says so. If the adjacent scope is ever aligned
 well enough to count as the main field, that is a dated change to the rig
 entry.
+
+## A night NINA named with its default pattern
+
+Pick the wrong profile in NINA and the frames come out as
+`2026-10-20_22-40-37__-20.00_180.00s_0000.fits` — date, time, an empty
+filter token (the `__`), sensor temperature, exposure, counter. Nothing in
+that name says what was shot, with which camera, or at what gain, so no
+grammar matches it and intake does not see the frames at all: they sit in
+the census's `ignored` count with the jpg and json sidecars, the plan has no
+light session for the night, and the night's flats (which the Flat Wizard
+names correctly, since it runs from the rig profile) are hosted on the
+previous session of that rig with an attention line. Running `--apply` in
+that state would file the flats under the wrong night.
+
+The fix is mechanical because every token the agreed pattern wants is a
+card in the frame's own FITS header:
+
+```bash
+python3 rename.py "<the night's LIGHT folder, or the whole night folder>"          # preview
+python3 rename.py "<…>" --apply
+python3 intake.py                               # the night now plans as an ordinary session
+```
+
+`rename.py` touches only names of the default shape; frames a grammar
+already parses (the flats, an earlier properly-named run) and snapshots
+are left alone and counted. It checks the default name's own date, time,
+temperature and exposure against the header before trusting it, and
+parses every rebuilt name back to prove it names the same frame. HFR and
+guiding RMS are not in the header and stay empty; the grammar allows that.
+
+One more thing to look at after a wrong-profile night: the *settings* were
+the wrong profile's too. Compare the rebuilt names' gain with the rig's
+usual one — the 2026-10-20 NGC 7380 night ran at gain 100 while the
+Pleiades111/Poseidon profile and that morning's flats use gain 125 — and
+decide whether the darks you own cover it (the coverage panel will say).
 
 ## Parking what is not data
 

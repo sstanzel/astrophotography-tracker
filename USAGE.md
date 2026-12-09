@@ -541,6 +541,33 @@ imported follow the rename, so the next plan still reports them `already`.
 Plate-solve workflow for an unknown field: docs/IMPORTING.md "A light with
 no target name". Actions go to `_organization/dev/actions.log`.
 
+## Fixing frames NINA named with its default pattern (rename)
+
+```bash
+python3 rename.py "<dump folder>"            # preview
+python3 rename.py "<dump folder>" --apply
+python3 intake.py                            # then: re-plan — the night is now a session
+```
+
+The wrong NINA profile writes the stock pattern
+(`2026-10-20_22-40-37__-20.00_180.00s_0000.fits`: date, time, empty filter,
+sensor temperature, exposure, counter). No grammar recognizes it, so intake
+does not see the frames at all — they land in the plan's `ignored` count
+beside jpg/json sidecars, the night has no light session, and the night's
+flats get hosted on an earlier session. `rename.py` rebuilds each name from
+the frame's own FITS header (IMAGETYP, OBJECT, EXPOSURE, binning, INSTRUME,
+GAIN, DATE-LOC, ROTATOR, CCD-TEMP) in the rig's NINA v2 form, with HFR and
+RMS empty (not in the header) and `None` for a camera without a filter
+wheel. The default name's date, time, temperature and exposure must agree
+with the header or that file is refused; every rebuilt name is parsed back
+to prove it is the same frame. Names a grammar already parses, snapshots
+(NINA stamps them LIGHT + OBJECT "Snapshot") and names of any other shape
+are left alone and counted, so a second run finds nothing to do. A target
+missing from the registry is a note with the folder to create, not a
+refusal (the files are the truth; the plan repeats the hint). Filed library
+sessions are refused; ledger rows follow the rename; actions go to
+`_organization/dev/actions.log`.
+
 ## Recording publishes & prints
 
 No script — append a block to the session's or integration's `notes.toml` /
@@ -577,6 +604,7 @@ Commands at the tracker root — the ones you run:
 | `audit.py` | Deep Data Health audit (consistency anomalies; see docs/CHECKS.md) | `--summary`, `--no-fs`, `--db` |
 | `redate.py` | Rename morning-dated sessions (audit `NIGHT_OF_DATE`) to their night-of date; fixes notes, pointers and the DB row | `--all`, `--sweep`, `--apply`, `--db` |
 | `retarget.py` | Write a target name into light frames (blank `$$TARGETNAME$$` lights, or reassign a wrong name); registry-checked, ledger follows | `--target`, `--from`, `--all`, `--apply` |
+| `rename.py` | Rebuild NINA default-pattern filenames (wrong profile) from the FITS headers; ledger follows | `--apply`, `--verbose` |
 | `bootstrap.py` | Fresh start: stamp out the `_organization/` skeleton | `--dry-run` |
 
 Machinery in `internal/` — chained by refresh or imported; run directly only when debugging:
@@ -588,6 +616,6 @@ Machinery in `internal/` — chained by refresh or imported; run directly only w
 | `internal/populate_notes.py` | Back-fill moon/weather + stamp flats/bias matches into notes.toml (runs on every normal `refresh.py`) | `--dry-run`, `--no-weather`, `--only`, `--db` |
 | `internal/validate.py` | Re-run the validation pass against the existing DB | `--db` |
 
-The five mutating scripts (`intake`, `preflight`, `catalog`, `promote`,
-`sweep`) log every `--apply` action to `_organization/dev/actions.log`
+The eight mutating scripts (`intake`, `preflight`, `catalog`, `promote`,
+`sweep`, `redate`, `retarget`, `rename`) log every `--apply` action to `_organization/dev/actions.log`
 (see "The action log" above).

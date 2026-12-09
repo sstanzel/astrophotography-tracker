@@ -182,7 +182,7 @@ Key files in `_organization/tracker/`:
   configured library is not mounted (dedupe and the session search would be
   blind: a night filed on Peak would be copied and filed again on Stream);
   `--unmounted-ok` overrides and is written to the action log. Tests in
-  `tracker/tests/` (pytest, 208).
+  `tracker/tests/` (pytest, 218).
   Runbooks: docs/IMPORTING.md (narrative manual), USAGE.md (reference).
 - `integration.py` — living multi-session integrations: `new` scaffolds one,
   `mark` records what you stacked into its master (see below; absorbed the former
@@ -225,8 +225,19 @@ Key files in `_organization/tracker/`:
   renamed": a user-run rewrite of the target token, nothing else. Preview
   default, `--apply`. Plate-solve workflow (nova.astrometry.net) in
   docs/IMPORTING.md "A light with no target name".
-- **Action log (added 2026-07-12):** the seven mutating scripts (`intake`, `preflight`,
-  `catalog`, `promote`, `sweep`, `redate`, `retarget`) append every `--apply`
+- `rename.py` (added 2026-10-21) — rebuilds filenames NINA wrote in its
+  stock pattern (wrong profile picked: `2026-10-20_22-40-37__-20.00_180.00s_0000.fits`)
+  from the frames' FITS headers, in the rig's NINA v2 form. Those names match
+  no grammar, so intake never sees the lights (plan `ignored`, no session for
+  the night, the night's flats hosted on an earlier session). Only default-shape
+  names are touched; name-vs-header cross-checks and a round-trip parse guard
+  each rename; snapshots (NINA: IMAGETYP LIGHT + OBJECT "Snapshot") and
+  already-parsable names are left alone; filed library sessions refused; the
+  ledger follows (shares `retarget`'s apply path). Preview default, `--apply`.
+  First case: the 2026-10-20 NGC 7380 Mele1 night (124 lights, gain 100 vs
+  the profile's 125).
+- **Action log (added 2026-07-12):** the eight mutating scripts (`intake`, `preflight`,
+  `catalog`, `promote`, `sweep`, `redate`, `retarget`, `rename`) append every `--apply`
   action (move/rename/copy/delete, full paths) to `_organization/dev/actions.log`
   via `astro_config.log_actions()` — append-only, tiny, previews write nothing.
   Printed output uses `→` (never ASCII `->`, which sheds stray empty files if a
