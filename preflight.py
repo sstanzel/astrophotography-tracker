@@ -41,6 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "int
 import astro_config  # noqa: E402
 from scan import SESSION_RE, parse_target_folder, target_base, walk_fits  # noqa: E402
 from fits_parser import frame_kind, safe, exposure_seconds, is_non_science  # noqa: E402
+from fits_parser import in_rejected_dir, is_marked_bad  # noqa: E402
 from fits_parser import parse as parse_fits  # noqa: E402
 from intake_scan import frame_timestamp  # noqa: E402
 
@@ -545,8 +546,13 @@ def check_session(
     frame_targets: Counter[str] = Counter()
     date_skew: Counter[str] = Counter()
 
+    marked_outside: list[str] = []
     for fpath, is_rej, fm in walk_fits(spath):
         fname = os.path.basename(fpath)
+        if is_marked_bad(fname) and not in_rejected_dir(
+            os.path.relpath(os.path.dirname(fpath), spath)
+        ):
+            marked_outside.append(fname)
         if fm is None:
             if not is_non_science(fname):
                 unparsed.append(fname)
@@ -589,6 +595,12 @@ def check_session(
     if date_skew:
         warnings.append(
             f"frame dates >±{MAX_FRAME_DATE_SKEW_DAYS}d from session date: " f"{dict(date_skew)}"
+        )
+    if marked_outside:
+        warnings.append(
+            f"{len(marked_outside)} frame(s) marked BAD_ in NINA sit outside Rejected/ "
+            f"(counted as rejected; a stack would still load them) — move them to Rejected/, "
+            f"e.g. {marked_outside[0]!r}"
         )
     if ms_lights:
         infos.append(f"{ms_lights} ms-unit light(s) — excluded from integration totals")

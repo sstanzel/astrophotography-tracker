@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import difflib
 import os
 import sqlite3
 import sys
@@ -61,6 +60,7 @@ from intake import (  # noqa: E402
     registry_folder_hint,
     resolve_ledger,
     resolve_staging,
+    similar_registry_targets,
 )
 from scan import ADJACENT_SUFFIX, SESSION_RE  # noqa: E402
 
@@ -276,10 +276,10 @@ def registry_check(new_target: str, vocab: dict) -> tuple[str | None, str | None
     dest = vocab["targets"].get(base)
     if dest:
         return dest, None
-    close = difflib.get_close_matches(base, vocab["targets"], n=1, cutoff=0.75)
+    similar = similar_registry_targets(base, vocab["targets"])
     line = f"target {base!r} is not in the registry — "
-    if close:
-        line += f"did you mean {close[0]!r}? Otherwise {registry_folder_hint(base)}"
+    if similar:
+        line += f"did you mean {similar[0]!r}? Otherwise {registry_folder_hint(base)}"
     else:
         line += registry_folder_hint(base)
     return None, line

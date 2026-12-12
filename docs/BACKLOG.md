@@ -220,9 +220,11 @@ rigs/ignores, census, plan with library dedupe, verified copies + ledger,
   session world entirely.
 - `--file` — chain `preflight.py --apply` after a clean apply (one command
   from device dump to filed library).
-- NINA-side guide logs: sources point at `…/NINA`, so PHD2 logs elsewhere on
+- ~~NINA-side guide logs: sources point at `…/NINA`, so PHD2 logs elsewhere on
   the Mele boxes aren't seen; decide whether to widen source roots or add a
-  log-dir key per source.
+  log-dir key per source.~~ **Resolved, noted 2026-12-11:** the `logs =` key per
+  [[source]] (IMPORTING.md "Logs"). Follow-on: logs for already-filed nights,
+  its own entry below.
 - `$$TARGETNAME$$` + no-target lights (Mele quarantine, 160 frames as of
   2026-07-15): a config mechanism to hand-attribute a quarantined folder to a
   target/session (never guessed automatically).
@@ -444,6 +446,49 @@ update `tracker.db` in place (`sessions.target_id`/`folder_path`,
 target instead of a date — build it by extracting a shared "rename a
 session" core rather than a third copy. Until then: move the folder to
 staging by hand, retarget there, `preflight.py --apply`, `refresh.py`.
+
+## Intake: attach guide logs to nights already filed in a library
+
+**Status:** idea · 2026-12-11
+
+A log attaches only to that night's last session *in the current plan*. When
+the night's lights were filed earlier and cleared from the import area, the
+night has no planned session, so its logs land under `unattached` ("no light
+session on <night> to host this log") and stay in the import area. First case
+(2026-12-11 plan): Mele1 PHD2 guide logs for 10-11, 10-12, 10-15, 10-16, 10-17
+and 10-20, air2600 10-17 (2 items) and mele2 10-26. Those Mele1 nights were
+filed at the 10-21 intake, before the Mele1 PHD2 folder reached Stream.
+
+Sketch: reuse the flats path in `host_unattached()` (internal/intake_scan.py).
+A log whose night has a library session from the **same source** gets a
+calibration-only-style plan entry named exactly as that library session;
+intake stages `log/<file>` under it and `preflight.py --apply` merges it
+(`MERGED`), `already` when the file is present. Same-night convention: the
+night's last-ending library session hosts. Questions: a night with sessions
+from two sources (log follows source, not camera — keep the existing rule);
+a night filed on an unmounted library (falls under the guard below); whether
+`DebugLog` files stay ignored (yes). Until built: leave unattached logs in the
+import area — no hand placement into the libraries.
+
+## Intake: ledger "in neither staging nor the library" while a library is unmounted
+
+**Status:** idea · 2026-12-11
+
+`_decide_files()` looks a ledgered file's session up in `lib_index["names"]`,
+which holds only **mounted** libraries. With Peak unmounted, a session filed
+there resolves to nothing and the plan prints `ledger: N file(s) imported into
+'<session>' are in neither staging nor the library — deleted by hand? re-offer
+with --reimport`. Following that advice would re-import files that are safe on
+Peak. First case (2026-12-11, Peak unmounted): 199 files for
+`M_106_adjacent Redcat51 minicam8 2026-06-07` (99 flats, 99 dark-flats, 1
+light) and 66 flats for `…2026-06-08`, all from run 2 and merged into Peak.
+
+Fix: when any configured library is unmounted, word the line as "not found in
+staging or any *mounted* library (<labels> not mounted) — mount before
+deciding" and drop the `--reimport` hint; optionally refuse `--reimport`
+under the same guard as `--apply` (`--unmounted-ok` overrides). The
+`--apply` guard itself (2026-10-21) already prevents the duplicate copy, so
+this is wording and a `--reimport` guard, not a safety hole.
 
 ## Done
 

@@ -271,8 +271,18 @@ def _classify(name: str, in_log_dir: bool, copy_chn: bool, rec: dict) -> str:
     if ts is None:
         rec["reason"] = "timestamp is not a real calendar time"
         return "quarantine"
+    kind = frame_kind(m)
+    marked = fits_parser.is_marked_bad(name)
+    if marked and kind != "light":
+        # Rejected/ is for culled lights; a BAD_ flat/dark has no session
+        # folder that means "rejected", so it waits for a hand decision.
+        rec["reason"] = (
+            "marked BAD_ in NINA but not a light — delete it, or remove the BAD_ prefix to keep it"
+        )
+        return "quarantine"
     rec.update(
-        kind=frame_kind(m),
+        kind=kind,
+        rejected=marked,
         grammar=GRAMMAR_NAMES.get(m.re, "?"),
         cam=safe(m, "cam", "?"),
         target=safe(m, "target", ""),
@@ -283,6 +293,7 @@ def _classify(name: str, in_log_dir: bool, copy_chn: bool, rec: dict) -> str:
         unit=safe(m, "unit", "s"),
         gain=safe(m, "gain", "?"),
         temp=safe(m, "temp", "?"),
+        rot=safe(m, "rot", "") or "",
     )
     return "science"
 
@@ -411,6 +422,9 @@ DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # directly in Light/, session-local calibration in "Flat <Scope> <Sensor>
 # <date>"/Flat + /Dark Flat, logs in log/.
 LIGHT_SUBDIR = "Light"
+# Lights marked BAD_ in NINA stage here, beside Light/ (same folder the
+# session skeleton stamps and the scan counts as rejected).
+REJECTED_SUBDIR = fits_parser.REJECTED_DIRNAME
 DARKFLAT_SUBDIR = "Dark Flat"
 FLAT_SUBDIR = "Flat"
 LOG_SUBDIR = "log"
@@ -469,6 +483,123 @@ def _date_dir_mismatches(records: list[dict]) -> int:
     return n
 
 
+# Dark-flats at the wrong exposure (2026-12-11). ASIAir names a dark-flat as a
+# plain Dark_* file, so the only thing that marks one is its exposure equalling
+# a flat exposure of the same camera and night. Shot at any other exposure it
+# reads as library material and would be filed as a dark set. A dark is held
+# back as a suspected mismatch when that night's flats have an exposure with no
+# dark-flats AND the dark is shorter than any library dark: the library's
+# shortest dark set, like the shortest deep-sky light, is 30 s.
+SHORTEST_LIBRARY_DARK_S = 30.0
+
+
+def exposure_seconds(exp: str, unit: str) -> float | None:
+    """A filename exposure token in seconds (None when it is not a number)."""
+    try:
+        value = float(exp)
+    except (TypeError, ValueError):
+        return None
+    return value / 1000.0 if unit == "ms" else value
+
+
+def flag_darkflat_mismatch(
+    darks: list[dict], flat_exposures: set[tuple], darkflat_exposures: set[tuple]
+) -> None:
+    """Mark short darks shot beside flats that have no dark-flats.
+
+    Sets rec['darkflat_mismatch'] to the uncovered flat exposures (e.g.
+    "500ms"), which keeps the set out of the dark library and puts the reason
+    in the plan. Nothing is flagged when every flat exposure has dark-flats.
+
+    Args:
+        darks: one (camera, night) group's darks that matched no flat exposure.
+        flat_exposures: (exp, unit) of that group's flats.
+        darkflat_exposures: (exp, unit) of that group's dark-flats.
+    """
+    uncovered = sorted(
+        flat_exposures - darkflat_exposures, key=lambda e: exposure_seconds(*e) or 0.0
+    )
+    if not uncovered:
+        return
+    label = ", ".join(f"{float(exp):g}{unit}" for exp, unit in uncovered)
+    for rec in darks:
+        seconds = exposure_seconds(rec["exp"], rec["unit"])
+        if seconds is not None and seconds < SHORTEST_LIBRARY_DARK_S:
+            rec["darkflat_mismatch"] = label
+
+
+def adopt_late_dark_flats(science: list[dict]) -> None:
+    """Send dark-flats shot on a later civil night back to the flats they calibrate.
+
+    A dark-flat set belongs to ONE flat set (decided with Steve 2026-12-11):
+    the flats of its own night, or — when it was shot later, e.g. a reshoot
+    after lunch — the most recent EARLIER flat set of that camera, and only
+    at exactly that set's exposure. It never skips back past a flat set to an
+    older one, and never joins a later one. Darks from SHORTEST_LIBRARY_DARK_S
+    up are left alone: they are library material.
+
+    An adopted record becomes kind 'darkflat', takes the flat set's night as
+    its 'night' (so selection, hosting and the Flat folder all follow the
+    flats) and keeps the night it was shot in 'shot_night'. Safe to repeat.
+
+    Args:
+        science: one source's science records (mutated in place).
+    """
+    flat_nights: dict[str, dict[dt.date, set[tuple]]] = {}
+    for rec in science:
+        if rec["kind"] == "flat":
+            by_night = flat_nights.setdefault(rec["cam"], {})
+            by_night.setdefault(rec["night"], set()).add((rec["exp"], rec["unit"]))
+    for rec in science:
+        if rec["kind"] != "dark":
+            continue
+        by_night = flat_nights.get(rec["cam"], {})
+        if rec["night"] in by_night:
+            continue  # its own night has flats: that is the most recent set
+        earlier = [n for n in by_night if n < rec["night"]]
+        if not earlier:
+            continue
+        seconds = exposure_seconds(rec["exp"], rec["unit"])
+        if seconds is None or seconds >= SHORTEST_LIBRARY_DARK_S:
+            continue
+        previous = max(earlier)
+        if (rec["exp"], rec["unit"]) in by_night[previous]:
+            rec["kind"] = "darkflat"
+            rec["shot_night"] = rec["night"]
+            rec["night"] = previous
+
+
+def late_dark_flat_sets(sessions: list[dict]) -> list[dict]:
+    """Dark-flats that joined a flat set from a later night, for the plan's note.
+
+    Args:
+        sessions: planned sessions with 'darkflats' records.
+
+    Returns:
+        One dict per (session, flat night, night shot): session, night,
+        shot_night, count, records.
+    """
+    found: dict[tuple, dict] = {}
+    for sess in sessions:
+        for rec in sess["darkflats"]:
+            if "shot_night" not in rec:
+                continue
+            key = (sess["name"], rec["night"], rec["shot_night"])
+            entry = found.setdefault(
+                key,
+                {
+                    "session": sess["name"],
+                    "night": rec["night"],
+                    "shot_night": rec["shot_night"],
+                    "count": 0,
+                    "records": [],
+                },
+            )
+            entry["count"] += 1
+            entry["records"].append(rec)
+    return [found[k] for k in sorted(found)]
+
+
 def group_sessions(
     scans: dict[str, dict],
     rigs: list[dict],
@@ -505,6 +636,8 @@ def group_sessions(
     }
 
     for sid, scan in sorted(scans.items()):
+        # Before the night filter: an adopted dark-flat is selected with its flats.
+        adopt_late_dark_flats(scan["science"])
         selected: list[dict] = []
         for rec in scan["science"]:
             if _night_selected(rec["night"], since, nights):
@@ -529,6 +662,7 @@ def group_sessions(
 
             flat_exposures = {(r["exp"], r["unit"]) for r in recs if r["kind"] == "flat"}
             cal_records: list[dict] = []
+            library_darks: list[dict] = []
             for rec in recs:
                 kind = rec["kind"]
                 if kind == "light":
@@ -568,6 +702,13 @@ def group_sessions(
                 else:  # library material: long darks, bias
                     rec["source"] = sid
                     out["calibration"].append(rec)
+                    if kind == "dark":
+                        library_darks.append(rec)
+            flag_darkflat_mismatch(
+                library_darks,
+                flat_exposures,
+                {(r["exp"], r["unit"]) for r in cal_records if r["kind"] == "darkflat"},
+            )
             pending_cal.append(((cam, night), rig, cal_records))
 
         # Attach session-local calibration to ONE host per (camera, night):
@@ -881,6 +1022,147 @@ def gain_folder(gain: str) -> str | None:
     return None
 
 
+def flat_count_mismatches(sessions: list[dict]) -> list[dict]:
+    """Flat sets whose dark-flat count differs from their flat count.
+
+    A note for the plan, never a requirement: the two counts are usually set
+    to match, so a difference most often means the dark-flat run was left at
+    an old count (or never ran), and saying so the next morning leaves time
+    to shoot the rest. Counted per flat night, since one session can host
+    more than one night's set. Call it before the plan splits sets between
+    entries, so the counts are those of the whole set.
+
+    Args:
+        sessions: planned sessions, each with 'flats' and 'darkflats' records.
+
+    Returns:
+        One dict per differing set: session name, night, flats, darkflats,
+        and the set's records (to tell whether any of it is being copied).
+    """
+    found: list[dict] = []
+    for sess in sessions:
+        by_night: dict[dt.date, list[dict]] = {}
+        for rec in sess["flats"] + sess["darkflats"]:
+            by_night.setdefault(rec["night"], []).append(rec)
+        for night, recs in sorted(by_night.items()):
+            n_flats = sum(1 for r in recs if r["kind"] == "flat")
+            n_darkflats = len(recs) - n_flats
+            if n_flats != n_darkflats:
+                found.append(
+                    {
+                        "session": sess["name"],
+                        "night": night,
+                        "flats": n_flats,
+                        "darkflats": n_darkflats,
+                        "records": recs,
+                    }
+                )
+    return found
+
+
+# Flat rotator angles (2026-12-11). A flat is only valid for lights shot at
+# the same camera rotation; a flipped camera (180 degrees) sees the same dust
+# and vignetting, so a flip counts as the same angle. Plate-solved angles
+# jitter a degree or two between frames, hence the tolerance.
+ANGLE_TOLERANCE_DEG = 2.0
+
+
+def angles_agree(a: float, b: float, tolerance: float = ANGLE_TOLERANCE_DEG) -> bool:
+    """True when two rotator angles are the same orientation, allowing a 180-degree flip."""
+    diff = abs(a - b) % 180.0
+    return min(diff, 180.0 - diff) <= tolerance
+
+
+def name_angles(names: list[str]) -> list[float | None]:
+    """The rotator angle in each frame filename (None when the name carries none)."""
+    angles: list[float | None] = []
+    for name in names:
+        m = fits_parser.parse(name)
+        token = (safe(m, "rot", "") or "") if m else ""
+        angles.append(float(token) if token else None)
+    return angles
+
+
+def _record_angle(rec: dict) -> float | None:
+    try:
+        return float(rec.get("rot") or "")
+    except ValueError:
+        return None
+
+
+def flat_angle_mismatches(sessions: list[dict], library_lights=None) -> list[dict]:
+    """Flat sets whose rotator angles are missing or match no light they calibrate.
+
+    A note for the plan, never a requirement. A set is compared with the
+    lights of its host session plus every session of the same source, camera
+    and night (a two-target night shoots one flat set per angle and one
+    session hosts them all). Nothing is reported when those lights carry no
+    angle (a rig without a rotator) or there are no lights to compare.
+
+    Args:
+        sessions: planned sessions with 'lights' and 'flats' records.
+        library_lights: optional callable(session) → light filenames, used for
+            a host whose lights are already filed in a library.
+
+    Returns:
+        One dict per flat night with a finding: session, night, empty (flats
+        with no angle), off ({angle: count} of flats agreeing with no light),
+        uncovered (light angles no flat of the set agrees with — only when the
+        set carries angles and is the same night's), light_angles (sorted,
+        distinct) and the set's flat records.
+    """
+    pools: dict[tuple, list[float]] = {}
+    for sess in sessions:
+        angles = [_record_angle(r) for r in sess["lights"]]
+        if not sess["lights"] and library_lights and sess.get("library_path"):
+            angles = name_angles(library_lights(sess))
+        key = (sess["source"], sess["cam"], sess["night"])
+        pools.setdefault(key, []).extend(a for a in angles if a is not None)
+
+    found: list[dict] = []
+    for sess in sessions:
+        light_angles = sorted(set(pools[(sess["source"], sess["cam"], sess["night"])]))
+        if not light_angles:
+            continue
+        by_night: dict[dt.date, list[dict]] = {}
+        for rec in sess["flats"]:
+            by_night.setdefault(rec["night"], []).append(rec)
+        for night, recs in sorted(by_night.items()):
+            empty = 0
+            off: dict[float, int] = {}
+            for rec in recs:
+                angle = _record_angle(rec)
+                if angle is None:
+                    empty += 1
+                elif not any(angles_agree(angle, light) for light in light_angles):
+                    off[angle] = off.get(angle, 0) + 1
+            flat_angles = {a for a in map(_record_angle, recs) if a is not None}
+            # A second target at another angle with no flat set of its own.
+            # Only judged for the night's own set: flats hosted from a later
+            # night say nothing about what this night's other target needed.
+            uncovered = [
+                light
+                for light in light_angles
+                if flat_angles
+                and night == sess["night"]
+                and not any(angles_agree(light, flat) for flat in flat_angles)
+            ]
+            if empty or off or uncovered:
+                found.append(
+                    {
+                        "session": sess["name"],
+                        "host_night": sess["night"],
+                        "night": night,
+                        "empty": empty,
+                        "off": off,
+                        "uncovered": uncovered,
+                        "light_angles": light_angles,
+                        "records": recs,
+                    }
+                )
+    return found
+
+
 def calibration_destination(
     entry: dict, temps: list[float], rigs: list[dict], bins: dict | None = None
 ) -> str | None:
@@ -900,7 +1182,8 @@ def calibration_destination(
     Returns:
         A library-relative folder path with trailing slash, or None when the
         camera is unmapped, the gain unreadable, or (darks) the exposure is
-        not in seconds — the plan says so instead of guessing.
+        not in seconds or the set looks like dark-flats shot at the wrong
+        exposure — the plan says so instead of guessing.
     """
     rig, _ = resolve_rig(rigs, entry["source"], entry["cam"], entry["night"])
     gain = gain_folder(str(entry["gain"]))
@@ -910,7 +1193,7 @@ def calibration_destination(
     night = entry["night"].isoformat()
     if entry["kind"] == "bias":
         return f"{LIBRARY_CAL_ROOT}/Bias/{camera}/{gain}/{night}/"
-    if entry["kind"] != "dark" or entry["unit"] != "s":
+    if entry["kind"] != "dark" or entry["unit"] != "s" or entry.get("darkflat_mismatch"):
         return None
     temp = temperature_folder(temps, bins)
     if temp is None:
@@ -932,6 +1215,13 @@ def calibration_reason(
         return ""
     if entry["kind"] != "dark":
         return f"{entry['kind']} frames are not library material"
+    if entry.get("darkflat_mismatch"):
+        return (
+            f"looks like dark-flats shot at the wrong exposure — that night's "
+            f"{entry['darkflat_mismatch']} flats have no dark-flats, and this is shorter than "
+            f"any library dark. Not filed. Reshoot at the flat exposure, or calibrate the "
+            f"flats with the master bias"
+        )
     if entry["unit"] != "s":
         return "millisecond exposure — a dark-flat whose flats never arrived, not library material"
     if not temps:
@@ -986,6 +1276,7 @@ def calibration_sets(
                 "destination": None,
                 "reason": "",
                 "temp_margin": None,
+                "darkflat_mismatch": rec.get("darkflat_mismatch", ""),
                 "records": [],
                 "_temps": [],
                 "_raw": {"exp": rec["exp"], "unit": rec["unit"]},
