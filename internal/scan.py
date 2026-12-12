@@ -56,6 +56,7 @@ SKIP_TOPLEVEL = {"_organization", "_Calibration Library", "_sessions to organize
 
 # Parser import — fits_parser.py lives in the same directory.
 from fits_parser import parse as parse_fits, frame_kind, safe, is_non_science  # noqa: E402
+from fits_parser import in_rejected_dir, is_marked_bad  # noqa: E402
 
 SESSION_RE = re.compile(
     r"^(?P<target>[A-Za-z0-9_+\-]+)\s+(?P<scope>\S+)\s+(?P<sensor>\S+)\s+(?P<date>\d{4}-\d{2}-\d{2})$"
@@ -84,6 +85,8 @@ def target_base(token):
     if t.lower().endswith(ADJACENT_SUFFIX):
         t = t[: -len(ADJACENT_SUFFIX)]
     return re.sub(r"[ _\-]", "", t).lower()
+
+
 CATALOG_RE = re.compile(r"^(?P<cat>M|NGC|NCG|IC|C|SH2|LDN|HR)\s+(?P<rest>.+)$")
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
@@ -123,15 +126,18 @@ def parse_target_folder(name):
 def walk_fits(session_path):
     """Yield (abs_path, is_rejected, parse_match) for every FITS-extension file
     under a session. parse_match is None when the filename did not parse — the
-    caller counts those instead of silently dropping them."""
+    caller counts those instead of silently dropping them.
+
+    A frame is rejected when it sits under a Rejected folder (any case:
+    PixInsight writes lowercase 'rejected') or carries NINA's BAD_ marker."""
     for root, dirs, files in os.walk(session_path):
-        is_rej = "/Rejected" in root or root.endswith("/Rejected")
+        in_rej = in_rejected_dir(os.path.relpath(root, session_path))
         for f in files:
             if f == ".DS_Store" or f.startswith("._"):
                 continue
             if not f.lower().endswith((".fit", ".fits", ".xisf")):
                 continue
-            yield os.path.join(root, f), is_rej, parse_fits(f)
+            yield os.path.join(root, f), in_rej or is_marked_bad(f), parse_fits(f)
 
 
 def count_tree(path):
@@ -1740,7 +1746,7 @@ def resolve_flats(con):
                            predate the lights.
       4. 'none'          — the rig has no flats on or before this date.
 
-    Flats are per-session (paper §11) — there is no flat library to fall 
+    Flats are per-session (paper §11) — there is no flat library to fall
     back on. Runs after all libraries are scanned (a session and its
     flat-holding sibling can live in any library, not necessarily the same
     one) and recomputes every row, so nothing goes stale between ingests.
@@ -2288,12 +2294,11 @@ def validate(con, locations, obs, log):
                 f"session ({(kept or 0)} kept / {(rej or 0)} rejected lights "
                 f"still counted in totals).{hint} If it moved to an offline "
                 f"library, this clears when that library is next scanned. If "
-                f"it was deleted on purpose: python3 forget.py \"{sname}\"",
+                f'it was deleted on purpose: python3 forget.py "{sname}"',
             )
         seen_paths = obs.get("seen_integration_paths", set())
         for ipath, iname in cur.execute(
-            f"SELECT folder_path, folder_name FROM integrations "
-            f"WHERE library_id IN ({marks})",
+            f"SELECT folder_path, folder_name FROM integrations " f"WHERE library_id IN ({marks})",
             scanned,
         ).fetchall():
             if ipath in seen_paths:

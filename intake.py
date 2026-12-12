@@ -40,6 +40,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "internal"))
 import astro_config  # noqa: E402
+import fits_parser  # noqa: E402
 import intake_ledger  # noqa: E402
 import intake_scan  # noqa: E402
 
@@ -53,6 +54,7 @@ from intake_scan import (  # noqa: E402
     resolve_rig,  # noqa: F401  (re-exported for tests and callers)
     rig_is_dated,
     LIGHT_SUBDIR,
+    REJECTED_SUBDIR,
     LOG_SUBDIR,
 )
 
@@ -654,6 +656,16 @@ def library_light_signature(session_path: str) -> tuple[int, set[str]]:
     return n, sigs
 
 
+def library_light_names(session: dict) -> list[str]:
+    """Kept light filenames of a session already filed in a library (Rejected/ excluded)."""
+    names: list[str] = []
+    for folder, _dirs, files in os.walk(session["library_path"]):
+        if fits_parser.in_rejected_dir(os.path.relpath(folder, session["library_path"])):
+            continue
+        names += [f for f in files if f.lower().startswith("light")]
+    return names
+
+
 def load_registry_vocab() -> dict:
     """Registry vocabularies used by the projected preflight verdict."""
     from scan import parse_target_folder
@@ -680,8 +692,94 @@ def registry_folder_hint(target_id: str) -> str:
     )
 
 
+def similar_registry_targets(base: str, targets: dict[str, str], limit: int = 3) -> list[str]:
+    """Registry target ids that a target id missing from the registry probably means.
+
+    Checked in order, first hits first, no duplicates:
+      1. the same id in another case ("m_52" → "M_52");
+      2. a registry id followed by more words ("IC_5146_Cocoon_Nebula" →
+         "IC_5146", "M_31_Andromeda" → "M_31"); the longest id wins;
+      3. Caldwell spelled either way ("C_22" ↔ "Caldwell_22"), or the words
+         appearing in a registry folder name ("Caldwell_5" → "IC 342 Caldwell 5");
+      4. a close spelling (difflib, the original "did you mean"), except two
+         different plain catalog numbers, which are different objects.
+
+    Args:
+        base: the target id without the adjacent suffix, as in a session name.
+        targets: {registry target id: registry folder name}.
+    """
+    import difflib
+    import re
+
+    found: list[str] = []
+
+    def add(tid: str) -> None:
+        if tid not in found and tid != base:
+            found.append(tid)
+
+    low = base.lower()
+    for tid in targets:
+        if tid.lower() == low:
+            add(tid)
+    for tid in sorted(targets, key=len, reverse=True):
+        if low.startswith(tid.lower() + "_"):
+            add(tid)
+            break
+    phrases = [base.replace("_", " ")]
+    m = re.fullmatch(r"(?i)(c|caldwell)_(\d+)", base)
+    if m:
+        phrases = [f"Caldwell {m.group(2)}", f"C {m.group(2)}"]
+    for phrase in phrases:
+        pat = re.compile(r"(?i)(?<![\w])" + re.escape(phrase) + r"(?![\w])")
+        for tid, folder in sorted(targets.items()):
+            if pat.search(folder):
+                add(tid)
+    for tid in difflib.get_close_matches(base, list(targets), n=1, cutoff=0.75):
+        # Two plain catalog numbers that differ are two different objects
+        # (M_52 vs M_5, NGC_7380 vs NGC_7635), not a misspelling.
+        a, b = base.split("_", 2)[1:2], tid.split("_", 2)[1:2]
+        if a and b and a[0].isdigit() and b[0].isdigit() and a[0] != b[0]:
+            continue
+        add(tid)
+    return found[:limit]
+
+
+def registry_miss_line(base: str, targets: dict[str, str]) -> str:
+    """The reason line for a target id the registry does not know."""
+    similar = similar_registry_targets(base, targets)
+    line = f"target {base!r} is not in the registry"
+    if similar:
+        named = ", ".join(f'{tid!r} (folder "{targets[tid]}")' for tid in similar)
+        line += f", but {named} {'is' if len(similar) == 1 else 'are'}. If the lights are that "
+        line += "target, retarget them (below); otherwise "
+    else:
+        line += " — "
+    return line + registry_folder_hint(base)
+
+
+def retarget_hint(full_target: str, suggestion: str, light_dir: str | None) -> str:
+    """The retarget.py preview command that rewrites a wrong target token in the files.
+
+    Args:
+        full_target: the target token as the session name has it, adjacent suffix included.
+        suggestion: the registry id to write instead.
+        light_dir: the folder holding the session's lights, or None for a placeholder.
+    """
+    from scan import ADJACENT_SUFFIX
+
+    new = suggestion.replace("_", " ")
+    if full_target.lower().endswith(ADJACENT_SUFFIX):
+        new += " adjacent"
+    folder = light_dir or "<the night's LIGHT folder>"
+    return (
+        f'to retarget: python3 retarget.py "{folder}" --from "{full_target}" '
+        f'--target "{new}"   (preview; add --apply, then re-run intake). '
+        f"retarget.py changes only the target token in the file names."
+    )
+
+
 def projected_preflight(
-    session: dict, vocab: dict, staged_names: set[str]
+    session: dict, vocab: dict, staged_names: set[str], light_dir: str | None = None
 ) -> tuple[str, list[str]]:
     """The disk-independent subset of preflight's checks for a PLANNED session.
 
@@ -709,15 +807,10 @@ def projected_preflight(
         reasons.append(f"destination: {dest}/")
     else:
         verdict = "fail"
-        import difflib
-
-        close = difflib.get_close_matches(base, vocab["targets"], n=1, cutoff=0.75)
-        line = f"target {base!r} is not in the registry — "
-        if close:
-            line += f"did you mean {close[0]!r}? Otherwise {registry_folder_hint(base)}"
-        else:
-            line += registry_folder_hint(base)
-        reasons.append(line)
+        reasons.append(registry_miss_line(base, vocab["targets"]))
+        similar = similar_registry_targets(base, vocab["targets"])
+        if similar:
+            reasons.append(retarget_hint(m.group("target"), similar[0], light_dir))
 
     rig = session["rig"]
     for value, vocab_key, label in (
@@ -816,11 +909,14 @@ def _session_groups(session: dict) -> list[tuple[str, list[dict], str]]:
             folder = existing.get(night, folder)
             renamed.append((label, records, f"{folder}/{sub}"))
         groups = renamed
-    return (
-        [("lights", session["lights"], LIGHT_SUBDIR)]
-        + groups
-        + [("logs", session["logs"], LOG_SUBDIR)]
-    )
+    kept = [r for r in session["lights"] if not r.get("rejected")]
+    marked = [r for r in session["lights"] if r.get("rejected")]
+    lights = [("lights", kept, LIGHT_SUBDIR)]
+    if marked:
+        # NINA BAD_ marks: straight into Rejected/, name unchanged, so the
+        # scan counts them as captured-and-rejected and no stack loads them.
+        lights.append(("rejected lights (BAD_)", marked, REJECTED_SUBDIR))
+    return lights + groups + [("logs", session["logs"], LOG_SUBDIR)]
 
 
 def existing_flat_folders(session_path: str) -> dict[str, str]:
@@ -987,6 +1083,8 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
     nights = {dt.date.fromisoformat(n) for n in args.night} if args.night else None
     plan = group_sessions(scans, cfg["rigs"], since=since, nights=nights)
     host_unattached(plan, lib_index["names"], library_has_flats)
+    count_mismatches = intake_scan.flat_count_mismatches(plan["sessions"])
+    angle_mismatches = intake_scan.flat_angle_mismatches(plan["sessions"], library_light_names)
 
     attention: list[str] = []
     for label in unmounted_labels(lib_index):
@@ -1231,6 +1329,12 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
     for entry in calibration_sets(plan["calibration"], cfg["rigs"], bins):
         if not entry["destination"]:
             plan["cal_reported"].append(entry)
+            if entry["darkflat_mismatch"]:
+                attention.append(
+                    f"{entry['source']} night {entry['night']}: {entry['count']} dark(s) at "
+                    f"{entry['exp']} look like dark-flats shot at the wrong exposure — the "
+                    f"{entry['darkflat_mismatch']} flats have none. Held out of the dark library"
+                )
             continue
         entry.update(name=entry["destination"].rstrip("/"), cal_set=True, status="new", files=[])
         entry["status_note"] = ""
@@ -1289,6 +1393,57 @@ def decide(cfg: dict, args, scans: dict[str, dict]) -> dict:
                     f"{sess['name']}: already has flats; the {h['night']} set is filed beside "
                     f"them as a second Flat folder"
                 )
+
+    # Flat vs dark-flat counts: a note, never a block, and only for a set this
+    # run copies (a night filed long ago is past fixing).
+    copying = {
+        id(f.get("rec"))
+        for sess in plan["sessions"]
+        for f in sess.get("files", [])
+        if f["decision"] == "copy"
+    }
+    for m in count_mismatches:
+        if not any(id(r) in copying for r in m["records"]):
+            continue
+        darkflats = f"{m['darkflats']} dark-flats" if m["darkflats"] else "no dark-flats"
+        attention.append(
+            f"{m['session']}: the {m['night']} flat set has {m['flats']} flats and {darkflats} "
+            f"— counts differ (a note, not an error; shoot the rest while the rig is unchanged "
+            f"if you want them to match)"
+        )
+
+    # Dark-flats shot on a later night than the flats they joined: say so, the
+    # match is by camera and exposure only.
+    for m in intake_scan.late_dark_flat_sets(plan["sessions"]):
+        if not any(id(r) in copying for r in m["records"]):
+            continue
+        attention.append(
+            f"{m['session']}: {m['count']} dark-flat(s) shot on {m['shot_night']} joined the "
+            f"{m['night']} flat set — the most recent flats of that camera, at the same exposure"
+        )
+
+    # Flat rotator angles: also a note, under the same "this run copies it" rule.
+    for m in angle_mismatches:
+        if not any(id(r) in copying for r in m["records"]):
+            continue
+        lights = ", ".join(f"{a:g}°" for a in m["light_angles"])
+        if m["empty"]:
+            attention.append(
+                f"{m['session']}: {m['empty']} of the {m['night']} flats carry no rotator angle "
+                f"(lights: {lights}) — cannot confirm they match (a note; was the rotator "
+                f"connected when the flats ran?)"
+            )
+        if m["uncovered"]:
+            missing = ", ".join(f"{a:g}°" for a in m["uncovered"])
+            attention.append(
+                f"{m['session']}: lights at {missing} on {m['night']} have no flats at that "
+                f"angle (the flat set covers only part of the night's rotations) — a note"
+            )
+        for angle, count in sorted(m["off"].items()):
+            attention.append(
+                f"{m['session']}: {count} of the {m['night']} flats are at {angle:g}° but no "
+                f"light they calibrate is (lights: {lights}) — a note, not an error"
+            )
 
     # Reconciliation: every ledger row's copy must still exist somewhere.
     missing_by_session: dict[str, int] = {}
@@ -1456,7 +1611,12 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
                     f"      warning    {sess['date_dir_mismatches']} frame(s) sit in a NINA "
                     f"date folder that differs from the computed civil night"
                 )
-            verdict, reasons = projected_preflight(sess, ctx["vocab"], staged_names)
+            light_dir = (
+                os.path.join(source["path"], os.path.dirname(sess["lights"][0]["relpath"]))
+                if sess["lights"]
+                else None
+            )
+            verdict, reasons = projected_preflight(sess, ctx["vocab"], staged_names, light_dir)
             base = sess["name"].split(" ")[0]
             base = base[: -len("_adjacent")] if base.lower().endswith("_adjacent") else base
             if base not in ctx["vocab"]["targets"]:
@@ -1564,7 +1724,16 @@ def render_plan(cfg: dict, args, scans: dict[str, dict], ctx: dict) -> int:
     if missing_targets:
         print("\nbefore --apply: these targets need a registry folder (preflight would FAIL them)")
         for target_id, n in sorted(missing_targets.items()):
-            print(f"  {target_id}  ({n} session(s)) — {registry_folder_hint(target_id)}")
+            similar = similar_registry_targets(target_id, ctx["vocab"]["targets"])
+            if similar:
+                names = " or ".join(repr(t) for t in similar)
+                print(
+                    f"  {target_id}  ({n} session(s)) — the registry has {names}: if that is the "
+                    f"target, retarget the lights (command under each session above); otherwise "
+                    f"{registry_folder_hint(target_id)}"
+                )
+            else:
+                print(f"  {target_id}  ({n} session(s)) — {registry_folder_hint(target_id)}")
 
     n_cal = sum(c["count"] for c in plan["cal_reported"])
     n_quar = len(plan["quarantine"])

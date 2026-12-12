@@ -246,7 +246,10 @@ marker clears itself when you delete the todo line from the notes file.
 ## Blinking a session (culling)
 
 Pull bad frames into the session's `Rejected/` folder — that alone marks the
-session culled on the next refresh (integrating also does). The one case the
+session culled on the next refresh (integrating also does). The folder name's
+case does not matter (PixInsight's default `rejected` counts), and a light
+NINA marked `BAD_` counts as rejected wherever it sits; intake files those
+into `Rejected/` on import (docs/IMPORTING.md "Frames marked BAD_ in NINA"). The one case the
 files can't show is "reviewed, kept every frame, not yet stacked": for that,
 open the session's `notes.toml` and flip the pre-seeded top-level flag:
 
@@ -568,6 +571,68 @@ refusal (the files are the truth; the plan repeats the hint). Filed library
 sessions are refused; ledger rows follow the rename; actions go to
 `_organization/dev/actions.log`.
 
+## Writing a missing rotator angle into flat names (angle)
+
+NINA leaves the angle token empty (`…_deg_…`) when the rotator is not
+connected while the flat wizard runs. The flats are still good if the camera
+was not turned after the lights, but the name no longer says so, and the plan
+notes it (`flats carry no rotator angle`). `angle.py` fills the token in on
+your judgement: it cannot know the camera was not turned.
+
+```
+python3 angle.py "<flat folder or session folder>"               # preview, angle from the lights
+python3 angle.py "<flat folder or session folder>" --deg 260.66  # preview with a stated angle
+python3 angle.py "<flat folder or session folder>" --apply       # rename (not safe to re-run
+                                                                 #   blindly: a second run finds
+                                                                 #   nothing left and says so)
+```
+
+- Only flats with no angle are renamed, and only the angle token changes
+  (each new name is parsed back to prove it). Dark-flats are left alone: a
+  dark frame does not depend on rotation.
+- The angle comes from the lights the flats calibrate when those lights are
+  at one orientation (a 180° flip counts as one) **and** were shot the same
+  civil night. Otherwise it refuses and prints the `--deg` to use if you
+  judge the match holds: two-target nights, flats shot the next afternoon,
+  and flats the plan has parked on an older session all land here.
+- Works in the import area, in staging, and in a filed library session (the
+  one case where a library frame file is renamed). Ledger rows follow. After
+  a library rename run `python3 refresh.py`.
+- In the import area, clear the files off the capture device first, or CCC
+  will copy the old names back beside the new ones.
+
+Verify: run `python3 tools/flat_rotation_check.py --problems`; the set no
+longer appears.
+
+## Troubleshooting tools (`tools/`)
+
+Read-only reports kept for the next time the same question comes up. They
+change nothing and are safe to re-run; they are not part of any routine.
+
+```
+python3 tools/flat_rotation_check.py             # every flat set in the import area:
+                                                 #   lights' angle, flats' angle, verdict
+python3 tools/flat_rotation_check.py --problems  # only the sets with a finding
+
+python3 tools/where.py "<file>"                  # one file: what its name parses to, what the
+                                                 #   plan does with it, its ledger row or origin
+python3 tools/where.py "<folder>"                # a folder: file counts grouped by outcome
+python3 tools/where.py "<folder>" --verbose      # ...listing the files in each group
+```
+
+`where.py` (added 2026-12-11) is the first step for "why is this file or
+night not in the plan?" and "is this old folder being checked?". It works on
+a path in the import area (plan decision + ledger), in staging or in a
+library (session + the import-area file it came from). `NO GRAMMAR MATCHES`
+on the name line means intake cannot read the filename at all. It builds a
+full plan for the source, so allow the time a plan takes, and do not run it
+while an `--apply` is in progress.
+
+`flat_rotation_check.py` (added 2026-12-11) uses intake's own grouping and
+flat-hosting rules, so "the lights a flat set goes with" means the same
+thing as in a plan. The plan's attention note covers only sets it is about
+to copy; this lists every set, including nights already imported.
+
 ## Recording publishes & prints
 
 No script — append a block to the session's or integration's `notes.toml` /
@@ -616,6 +681,6 @@ Machinery in `internal/` — chained by refresh or imported; run directly only w
 | `internal/populate_notes.py` | Back-fill moon/weather + stamp flats/bias matches into notes.toml (runs on every normal `refresh.py`) | `--dry-run`, `--no-weather`, `--only`, `--db` |
 | `internal/validate.py` | Re-run the validation pass against the existing DB | `--db` |
 
-The eight mutating scripts (`intake`, `preflight`, `catalog`, `promote`,
-`sweep`, `redate`, `retarget`, `rename`) log every `--apply` action to `_organization/dev/actions.log`
+The nine mutating scripts (`intake`, `preflight`, `catalog`, `promote`,
+`sweep`, `redate`, `retarget`, `rename`, `angle`) log every `--apply` action to `_organization/dev/actions.log`
 (see "The action log" above).

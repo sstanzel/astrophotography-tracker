@@ -236,8 +236,41 @@ Key files in `_organization/tracker/`:
   ledger follows (shares `retarget`'s apply path). Preview default, `--apply`.
   First case: the 2026-10-20 NGC 7380 Mele1 night (124 lights, gain 100 vs
   the profile's 125).
-- **Action log (added 2026-07-12):** the eight mutating scripts (`intake`, `preflight`,
-  `catalog`, `promote`, `sweep`, `redate`, `retarget`, `rename`) append every `--apply`
+- `angle.py` (added 2026-12-11) — writes a rotator angle into flat names that
+  carry none (NINA's empty `_deg_` when the rotator was not connected for the
+  flat wizard). Angle from the lights when they are at one orientation and the
+  same civil night, else `--deg` (the operator's judgement call; the preview
+  says so). Flats only; dark-flats need no angle. Works in the import area,
+  staging and a filed library session — the one library frame rename allowed.
+  Shares `retarget`'s apply path; ledger follows. Preview default, `--apply`.
+- **Dark-flats shot on a later night (decided 2026-12-11):** a dark under
+  30 s on a night with no flats of its own joins the most recent earlier flat
+  set of that camera when the exposure is equal; no skipping back past a flat
+  set, never a later one. The record takes the flats' night (`shot_night`
+  keeps its own) and the plan notes it (`adopt_late_dark_flats`).
+- **Flat notes in the plan (added 2026-12-11, notes only, never a block; for
+  sets the run copies):** dark-flats at the wrong exposure (a dark under 30 s,
+  `SHORTEST_LIBRARY_DARK_S`, beside flats with no dark-flats is held out of
+  the dark library); flat vs dark-flat counts differ; flat rotator angles
+  empty, at an angle no light used, or a light angle with no flats (2°
+  tolerance, 180° flip allowed, compared across the rig's sessions that
+  night). `tools/flat_rotation_check.py` reports the angle check for every set
+  in the import area. `tools/` (new) holds read-only troubleshooting reports; `tools/where.py
+  <file|folder>` says what the name parses to, the plan's decision and the
+  ledger row or origin — the first step for "why is this not in the plan?".
+- **Rejects: NINA's `BAD_` marker and the folder's case (2026-12-12).** Every
+  grammar accepts an optional leading `BAD_` (group `marked`; NINA's Image
+  History thumbs-down). A marked light is rejected wherever it sits; intake
+  stages it into the session's `Rejected/` (name unchanged), a marked flat/dark
+  is quarantined, preflight warns when a marked frame sits outside `Rejected/`.
+  The reject folder is matched by whole path component, case ignored
+  (`fits_parser.in_rejected_dir`; PixInsight writes `rejected`). Tests:
+  `tests/test_reject_marker.py`, built on the nine real November frames.
+- **NINA v2 grammar: the `_HFR{}_RMS{}` block is optional (2026-12-11)** so a
+  per-type FLAT/DARK/BIAS pattern in NINA can end `…deg_{temp}C_{filter}_{idx}`.
+  Existing library names are untouched; both forms parse.
+- **Action log (added 2026-07-12):** the nine mutating scripts (`intake`, `preflight`,
+  `catalog`, `promote`, `sweep`, `redate`, `retarget`, `rename`, `angle`) append every `--apply`
   action (move/rename/copy/delete, full paths) to `_organization/dev/actions.log`
   via `astro_config.log_actions()` — append-only, tiny, previews write nothing.
   Printed output uses `→` (never ASCII `->`, which sheds stray empty files if a

@@ -1,4 +1,4 @@
-# A simple system for local astrophotography data organization
+		# A simple system for local astrophotography data organization
 
 *An organizer and tracker that derives processing state directly from the files.*
 

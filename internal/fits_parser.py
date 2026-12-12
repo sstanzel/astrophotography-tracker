@@ -10,6 +10,8 @@ returns the first regex Match, or None.
 3. NINA legacy         — LIGHT_{target}_{exp}s_{NxN}_{cam-with-spaces}_{gain}_{date}_{time}_{rot}_{temp}__{idx}.fits
 4. NINA v2 science     — LIGHT_{target}_{exp}s_Bin{NxN}_{cam}_gain{G}_{date}_{time}_[{filter}_]{rot}deg_{temp}C__HFR{?}_RMS{?}_{filter}_{idx}.fits
 5. NINA v2 calibration — same as #4 but target may be empty (FLAT__... etc.)
+   In #4 and #5 the "_HFR{?}_RMS{?}" block is optional: a per-type NINA pattern
+   may end "..._{rot}deg_{temp}C_{filter}_{idx}.fits".
 6. ASIAir DSLR science     — Light_{target}_{exp}{s|ms}_Bin{N}_ISO{iso}_{dt}_[{rot}deg_]{temp}C_{cam}_{idx}.fit
 7. ASIAir DSLR calibration — {type}_{exp}{s|ms}_Bin{N}_ISO{iso}_{dt}_[{rot}deg_]{temp}C_{cam}_{idx}.fit
 8. ASIAir science, rot-first  — Light_{target}_{rot}deg_{exp}{s|ms}_Bin{N}_{cam}_gain{G}_{dt}_{temp}C_{idx}.fit
@@ -17,6 +19,9 @@ returns the first regex Match, or None.
 
 Grammars 8-9 cover the early-2026 ASIAir firmware epoch that wrote the rotator
 angle immediately after the type/target instead of before the temperature.
+
+Every grammar also accepts NINA's "BAD_" reject marker in front of the name
+(optional group 'marked'; see is_marked_bad()).
 
 Non-science capture types (framing snapshots, previews) are deliberately NOT
 parsed as frames; is_non_science(name) identifies them so callers can exclude
@@ -35,7 +40,7 @@ import re
 
 # 1) ASIAir science — target present, optional filter, optional rotation
 ASIAIR_SCI = re.compile(
-    r"^(?P<type>Light)_"
+    r"^(?P<marked>BAD_)?(?P<type>Light)_"
     r"(?P<target>.+?)_"
     r"(?P<exp>[\d.]+)(?P<unit>s|ms)_"
     r"Bin(?P<bin>\d+)_"
@@ -51,7 +56,7 @@ ASIAIR_SCI = re.compile(
 
 # 2) ASIAir calibration — same shape but no target token
 ASIAIR_CAL = re.compile(
-    r"^(?P<type>Flat|Dark|Bias|DarkFlat|Dark Flat)_"
+    r"^(?P<marked>BAD_)?(?P<type>Flat|Dark|Bias|DarkFlat|Dark Flat)_"
     r"(?P<exp>[\d.]+)(?P<unit>s|ms)_"
     r"Bin(?P<bin>\d+)_"
     r"(?P<cam>[^_]+)_"
@@ -66,7 +71,7 @@ ASIAIR_CAL = re.compile(
 
 # 3) NINA legacy — what Steve's two existing PoseidenCPro sessions use
 NINA_LEGACY = re.compile(
-    r"^(?P<type>LIGHT|DARK|FLAT|BIAS|DARKFLAT)_"
+    r"^(?P<marked>BAD_)?(?P<type>LIGHT|DARK|FLAT|BIAS|DARKFLAT)_"
     r"(?P<target>.*?)_"
     r"(?P<exp>[\d.]+)s_"
     r"(?P<binx>\d+)x(?P<biny>\d+)_"
@@ -84,7 +89,7 @@ NINA_LEGACY = re.compile(
 #    Note: the literal between TEMPC and HFR is TWO underscores (Steve wrote __HFR)
 #    HFR, RMS, FILTER may be empty when not populated by NINA.
 NINA_V2 = re.compile(
-    r"^(?P<type>LIGHT|DARK|FLAT|BIAS|DARKFLAT)_"
+    r"^(?P<marked>BAD_)?(?P<type>LIGHT|DARK|FLAT|BIAS|DARKFLAT)_"
     r"(?P<target>.*?)_"
     r"(?P<exp>[\d.]+)s_"
     r"Bin(?P<binx>\d+)x(?P<biny>\d+)_"
@@ -93,9 +98,12 @@ NINA_V2 = re.compile(
     r"(?P<date>\d{4}-\d{2}-\d{2})_(?P<time>\d{2}-\d{2}-\d{2})_"
     r"(?:(?P<filter_mid>[A-Za-z][\w ]*?)_)?"  # filter token may precede rot;
     r"(?P<rot>-?[\d.]*)deg_"  # names like "O 3nm" contain a space.
-    r"(?P<temp>-?[\d.]+)C__"  # rot may be empty (no rotator): "..._deg_..."
-    r"HFR(?P<hfr>[\d.]*)_"
-    r"RMS(?P<rms>[\d.]*)_"
+    r"(?P<temp>-?[\d.]+)C_"  # rot may be empty (no rotator): "..._deg_..."
+    # The HFR/RMS block is optional (2026-12-11): NINA's per-type FLAT/DARK/BIAS
+    # patterns can drop it, since neither means anything for a calibration
+    # frame. Long form "C__HFR{x}_RMS{x}_{filter}_{idx}"; short forms
+    # "C_{filter}_{idx}" and "C__{filter}_{idx}". hfr/rms are None when absent.
+    r"(?:_HFR(?P<hfr>[\d.]*)_RMS(?P<rms>[\d.]*)_|_?)"
     r"(?P<filter>[\w ]*?)_"
     r"(?P<idx>\d+)\.(?P<ext>fit|fits|xisf)$",
     re.IGNORECASE,
@@ -106,7 +114,7 @@ NINA_V2 = re.compile(
 #    The setup token can contain underscores ("First_setup"), so it is matched
 #    non-greedily up to the trailing _{idx}.
 ASIAIR_DSLR_SCI = re.compile(
-    r"^(?P<type>Light)_"
+    r"^(?P<marked>BAD_)?(?P<type>Light)_"
     r"(?P<target>.+?)_"
     r"(?P<exp>[\d.]+)(?P<unit>s|ms)_"
     r"Bin(?P<bin>\d+)_"
@@ -121,7 +129,7 @@ ASIAIR_DSLR_SCI = re.compile(
 
 # 7) ASIAir DSLR calibration — same shape, no target token.
 ASIAIR_DSLR_CAL = re.compile(
-    r"^(?P<type>Flat|Dark|Bias|DarkFlat|Dark Flat)_"
+    r"^(?P<marked>BAD_)?(?P<type>Flat|Dark|Bias|DarkFlat|Dark Flat)_"
     r"(?P<exp>[\d.]+)(?P<unit>s|ms)_"
     r"Bin(?P<bin>\d+)_"
     r"ISO(?P<gain>\d+)_"
@@ -137,7 +145,7 @@ ASIAIR_DSLR_CAL = re.compile(
 #    angle right after the target. Tried BEFORE plain ASIAIR_SCI so the
 #    target group stays clean instead of absorbing "..._321deg".
 ASIAIR_SCI_ROTFIRST = re.compile(
-    r"^(?P<type>Light)_"
+    r"^(?P<marked>BAD_)?(?P<type>Light)_"
     r"(?P<target>.+?)_"
     r"(?P<rot>-?[\d.]+)deg_"
     r"(?P<exp>[\d.]+)(?P<unit>s|ms)_"
@@ -153,7 +161,7 @@ ASIAIR_SCI_ROTFIRST = re.compile(
 
 # 9) ASIAir calibration, rot-first — same epoch, no target token.
 ASIAIR_CAL_ROTFIRST = re.compile(
-    r"^(?P<type>Flat|Dark|Bias|DarkFlat|Dark Flat)_"
+    r"^(?P<marked>BAD_)?(?P<type>Flat|Dark|Bias|DarkFlat|Dark Flat)_"
     r"(?P<rot>-?[\d.]+)deg_"
     r"(?P<exp>[\d.]+)(?P<unit>s|ms)_"
     r"Bin(?P<bin>\d+)_"
@@ -185,8 +193,42 @@ NON_SCIENCE_PREFIXES = ("snapshot_", "preview_")
 
 
 def is_non_science(name):
-    """True for deliberate non-science captures (snapshots, previews)."""
-    return name.lower().startswith(NON_SCIENCE_PREFIXES)
+    """True for deliberate non-science captures (snapshots, previews), marked or not."""
+    return strip_reject_marker(name).lower().startswith(NON_SCIENCE_PREFIXES)
+
+
+# NINA's Image History panel has a thumbs-down control that renames a frame to
+# "BAD_" + its name (a second click renames it back). Every grammar accepts the
+# prefix in its optional 'marked' group, so a marked frame keeps its identity
+# (timestamp, target, camera) and group spans stay correct for the span-based
+# renames in retarget.py/angle.py. A marked LIGHT counts as rejected wherever
+# it sits; intake stages it straight into the session's Rejected/ folder.
+REJECT_MARKER = "BAD_"
+
+# The per-session folder that holds culled lights. Compared without regard to
+# case: PixInsight's Blink and ImageAnalysis default to lowercase "rejected",
+# and APFS/SMB are case-insensitive, so both spellings are the same folder.
+REJECTED_DIRNAME = "Rejected"
+
+
+def is_marked_bad(name):
+    """True when the filename carries NINA's BAD_ reject marker (any case)."""
+    return name[: len(REJECT_MARKER)].upper() == REJECT_MARKER
+
+
+def strip_reject_marker(name):
+    """The filename without a leading BAD_ marker (unchanged when there is none)."""
+    return name[len(REJECT_MARKER) :] if is_marked_bad(name) else name
+
+
+def in_rejected_dir(rel_dir):
+    """True when a session-relative directory path lies inside a Rejected folder.
+
+    Matches whole path components, ignoring case ('Rejected', 'rejected',
+    'Light/rejected'), never a substring ('Rejected old' is not one).
+    """
+    parts = rel_dir.replace("\\", "/").split("/")
+    return any(p.lower() == REJECTED_DIRNAME.lower() for p in parts)
 
 
 def parse(name):

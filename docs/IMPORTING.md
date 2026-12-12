@@ -77,10 +77,15 @@ is your review shelf: data can sit there for a week while you decide.
 
 | Something happened | Run |
 |---|---|
+| "Why is this file / folder / night not in the plan?" or "is this old folder being checked?" | `python3 tools/where.py "<file or folder>"`: it says what the filename parses to (or that no grammar matches), what the plan does with it and why, and whether it was ever imported |
 | "Did every past import survive? (bit-rot / deleted-by-hand check)" | `intake.py --audit` (add `--deep` to re-hash every byte) |
 | "I deleted/renamed staged stuff by hand and the plan is holding files" | put it back, or `intake.py --apply --reimport` for fresh copies |
 | "What's on the devices, without planning anything?" | `intake.py --census` |
 | "The plan listed a `calibration — reported only` set" | nothing to copy: the reason is on the line (usually a millisecond dark-flat whose flats never came) — leave it or add an `[[ignore]]` |
+| "Attention says darks `look like dark-flats shot at the wrong exposure`" | the ASIAir dark-flat exposure was not set to the flat exposure (NINA's flat wizard matches them for you). The darks are held out of the dark library and the flats still file with the session. Reshoot the dark-flats at the flat exposure if the rig is untouched, or calibrate those flats with the camera's master bias; then delete the darks from the dump or add an `[[ignore]]` |
+| "Attention says a flat set's `counts differ`" | the set has a different number of flats and dark-flats (the ASIAir Autorun dark-flat count was left at an old value, or the dark-flats never ran). A note only: nothing is held and the set files as it is. If the rig is unchanged, shoot the missing dark-flats at the flat exposure |
+| "Attention says flats `carry no rotator angle` or `are at N° but no light they calibrate is`" | the flat names' rotator angle is empty, or differs from every light of that rig and night by more than 2° (a 180° meridian flip counts as the same angle). A note only: the set files as it is. An empty angle usually means the rotator was not connected when the flats ran; the flats are still good if the camera has not been turned, and `angle.py` writes the angle into the names on your judgement (USAGE.md). A different angle means the camera was rotated between lights and flats: reshoot at the lights' angle if you can |
+| "Attention says `lights at N° … have no flats at that angle`" | a two-target night with the camera turned between targets, and flats shot at only one of the angles. A note only. If the rig is still at the other angle, shoot a second flat set there; dark-flats need no second set, since a dark frame does not depend on rotation |
 | "A `calibration sets` line says the temperature bin is near an edge" | read the range; if the set belongs in the neighbouring bin, let it file and move the one folder by hand, then `refresh.py` |
 | "Peak is at home, I'm away, and I want to import anyway" | both scripts refuse `--apply` while a configured library is unmounted, because a night already filed there would be copied and filed again as new; `--unmounted-ok` overrides for nights you know are new (logged) |
 | "Just this one night / one rig" | `intake.py --night 2026-07-14` / `--source air2600` |
@@ -89,9 +94,48 @@ is your review shelf: data can sit there for a week while you decide.
 | "The plan listed `non-science left at source`" | nothing to do — snapshots/previews are never copied; move any you want to keep into the Test Snapshot Library, the rest go when you clear the import area |
 | "NINA ran with the wrong profile — the names are `2026-10-20_22-40-37__-20.00_180.00s_0000.fits` and the plan does not list the night" | `rename.py "<folder>" --apply` — "A night NINA named with its default pattern" below |
 | "The capture software wrote the wrong target name" | `retarget.py "<folder>" --from "M_12 adjacent" --target "M 12" --apply` |
+| "The plan says `target 'IC_5146_Cocoon_Nebula' is not in the registry, but 'IC_5146' … is`" | the session's target token carries extra words, a different case or a Caldwell spelling of a registry target; the next line under the session is the `retarget.py … --from … --target …` preview command for its LIGHT folder. Run it, add `--apply`, re-plan. A genuinely new target: create the registry folder instead. Different catalog numbers (M 5 vs M 52) are never suggested (2026-12-11) |
 | "Which config, sources, rigs am I actually using?" | `intake.py --show-config` |
 | "A session sits in staging with a FAIL" | fix what the ERROR line says (usually the folder name), rerun step 3 |
 | "Quick dashboard re-render after editing a manifest, nothing mounted" | `refresh.py --no-scan` (skips the notes backfill too; `--notes` forces it) |
+
+## How intake reads a dump
+
+Four facts explain most of what a plan prints (written down 2026-12-11).
+
+- **The filename decides, not the folder.** Intake walks the whole source
+  folder and classifies every file by the grammar of its name. An ASIAir's
+  `Autorun/Light/` and `Plan/Light/` are read the same way, so a change of
+  capture habit needs no config change; the folder only appears in the plan
+  as the "from" path.
+- **"Already in library" is decided by capture times.** A session's lights
+  are compared with the library by the set of timestamps in their names,
+  not by file or folder names. A night hand-filed before intake existed is
+  still recognised, and old frames that CCC keeps copying into the import
+  area report `already in library` on every plan until they are cleared off
+  the device.
+- **The exposure unit is the capture program's choice.** ASIAir writes
+  `250.0ms` under one second and `2.5s` from one second up; NINA always
+  writes seconds (`0.25s`). A flat of any length is fine. The unit only
+  matters for a leftover dark: one in milliseconds can never be a library
+  dark, because no deep-sky light is that short.
+- **A dark-flat is recognised by its exposure.** ASIAir names dark-flats as
+  plain `Dark_*` files, so a dark is a dark-flat exactly when its exposure
+  equals a flat exposure of the same camera and civil night. Any other dark
+  is treated as library material, which is why a dark-flat run left at the
+  wrong exposure does not attach to the session (see the troubleshooting
+  table: "dark-flats shot at the wrong exposure" and "counts differ").
+- **Dark-flats reshot on a later night go back to their flats** (decided
+  2026-12-11). A dark-flat set belongs to one flat set. A short dark (under
+  30 s) shot on a night with no flats of its own joins the most recent
+  earlier flat set of that camera, and only when its exposure equals that
+  set's exposure. It never skips back past a flat set to an older one, and
+  never joins a later one. Example: flats at 391.7 ms on the morning of
+  12-11 (civil night 12-10), dark-flats reshot at 391.7 ms after noon (civil
+  night 12-11): they are filed in the 12-10 Flat folder, `--night 2026-12-10`
+  includes them, and the plan's Attention says `35 dark-flat(s) shot on
+  2026-12-11 joined the 2026-12-10 flat set`. A dark at any other exposure
+  stays `reported only`.
 
 ## Where flats go
 
@@ -257,6 +301,26 @@ about it being unparsed:
 So snapshots reach a library only by hand. A keeper goes into the Test
 Snapshot Library; the rest go when you clear the import area.
 
+## Frames marked BAD_ in NINA
+
+NINA's Image History panel has a thumbs-down control: one click renames the
+file to `BAD_` + its name, a second click renames it back. The tracker reads
+the prefix as "this frame is rejected" (added 2026-12-12):
+
+| Where it is | What happens |
+|---|---|
+| Import area, at planning | A marked **light** is planned like any other light of its night, but into the session's `Rejected/` folder (the plan shows a `rejected lights (BAD_)` line). The name is kept as written. A marked **flat or dark** goes to quarantine: delete it, or click the thumb again in NINA (or remove `BAD_` by hand) to keep it. A marked snapshot is still a snapshot. |
+| A staged session | Preflight counts it as rejected. If it sits outside `Rejected/` (dropped in by hand) preflight warns: a stack would still load it from `Light/`. Move it, or `--force`. |
+| A library session, at scan | Counted as captured and rejected wherever it sits, never toward kept hours. |
+
+Un-marking a frame in NINA after it was imported leaves the `BAD_` copy in
+`Rejected/` and puts the renamed file in front of the next plan as a new
+light. Decide in NINA before importing, or move the file by hand afterwards.
+
+The reject folder's name is compared without regard to case: PixInsight's
+Blink and ImageAnalysis default to lowercase `rejected`, and frames moved
+there count as rejected the same as in `Rejected/`.
+
 ## Logs
 
 Guide and sequence logs are copied with the night, not reported separately.
@@ -302,7 +366,10 @@ nothing; a set whose mean temperature sits within a degree of a bin edge
 gets an attention line, because a degree of drift would have filed it next
 door. A set with no derivable destination stays `reported only` with that
 reason: a camera with no rig, an unreadable gain, a millisecond exposure
-(a dark-flat whose flats never arrived), or frames that drift past the
+(a dark-flat whose flats never arrived), a short dark shot the same night
+as flats that have no dark-flats (dark-flats at the wrong exposure, added
+2026-12-11: "short" is under 30 s, the shortest dark the library holds; a
+flat exposure of any length, sub-second included, is fine), or frames that drift past the
 tolerance — unstable cooling, which you drop or file by hand under
 `…/ambient/`; the tracker never guesses `ambient` for you.
 

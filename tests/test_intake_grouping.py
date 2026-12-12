@@ -2,6 +2,8 @@
 
 import datetime as dt
 
+import pytest
+
 from intake_scan import group_sessions, log_night, session_folder_name
 
 RIG = {
@@ -354,7 +356,78 @@ def test_projected_preflight_missing_target_tells_the_user_what_to_do():
     verdict, reasons = projected_preflight(sess, vocab, set())
 
     assert verdict == "fail"
-    assert "did you mean 'IC_5148'" in reasons[0] and '"IC 5146 <common name>"' in reasons[0]
+    # IC 5148 is a different object, not a misspelling of IC 5146: no suggestion
+    assert "IC_5148" not in reasons[0] and '"IC 5146 <common name>"' in reasons[0]
+    assert not any("retarget.py" in r for r in reasons)
+
+
+REGISTRY = {
+    "IC_5146": "IC 5146 Cocoon Nebula",
+    "IC_342": "IC 342 Caldwell 5",
+    "M_31": "M 31 Andromeda Galaxy",
+    "M_3": "M 3 globular cluster",
+    "M_52": "M 52 open cluster",
+    "C_49": "C 49 Rosette Nebula",
+}
+
+
+@pytest.mark.parametrize(
+    "base, expected",
+    [
+        ("IC_5146_Cocoon_Nebula", ["IC_5146"]),  # registry id + common-name words
+        ("M_31_Andromeda", ["M_31"]),  # longest id wins: not M_3
+        ("m_52", ["M_52"]),  # case only
+        ("Caldwell_5", ["IC_342"]),  # Caldwell number in a folder name
+        ("Caldwell_49", ["C_49"]),  # Caldwell spelled out vs the C catalog id
+        ("C_5", ["IC_342"]),
+        ("NGC_7380", []),  # genuinely new target
+        ("IC_5070", []),
+        ("M_5", []),  # M 5 is not M 52 or M 3: different numbers are different objects
+        ("C_9", []),  # nor C 49
+    ],
+)
+def test_similar_registry_targets(base, expected):
+    from intake import similar_registry_targets
+
+    assert similar_registry_targets(base, REGISTRY) == expected
+
+
+def test_projected_preflight_names_the_registry_target_and_the_retarget_command():
+    from intake import projected_preflight
+
+    sess = {
+        "name": "IC_5146_Cocoon_Nebula Pleiades111 PoseidonCPro 2026-10-27",
+        "rig": {"scope": "Pleiades111", "sensor": "PoseidonCPro"},
+    }
+    vocab = {
+        "targets": REGISTRY,
+        "scopes": {"Pleiades111"},
+        "sensors": {"PoseidonCPro"},
+        "combos": {"Pleiades111_PoseidonCPro"},
+    }
+
+    verdict, reasons = projected_preflight(
+        sess, vocab, set(), "/import/Mele1_data/NINA/2026-10-27/LIGHT"
+    )
+
+    assert verdict == "fail"
+    assert "not in the registry, but 'IC_5146' (folder \"IC 5146 Cocoon Nebula\") is" in reasons[0]
+    assert (
+        '"IC 5146 Cocoon Nebula <common name>"' in reasons[0]
+    )  # the create-a-folder fallback stays
+    assert reasons[1].startswith(
+        'to retarget: python3 retarget.py "/import/Mele1_data/NINA/2026-10-27/LIGHT" '
+        '--from "IC_5146_Cocoon_Nebula" --target "IC 5146"'
+    )
+
+
+def test_retarget_hint_keeps_the_adjacent_suffix():
+    from intake import retarget_hint
+
+    hint = retarget_hint("M_31_Andromeda_adjacent", "M_31", None)
+
+    assert '--from "M_31_Andromeda_adjacent" --target "M 31 adjacent"' in hint
+    assert "<the night's LIGHT folder>" in hint
 
 
 def test_non_science_lines_groups_snapshots_by_source_and_folder():
@@ -378,3 +451,324 @@ def test_non_science_lines_groups_snapshots_by_source_and_folder():
         ("mele2  2026-06-07/SNAPSHOT/", 1),
     ]
     assert non_science_lines({"air": {"non_science": []}}) == []
+
+
+# ── dark-flats shot at the wrong exposure (2026-12-11) ───────────────────────
+
+
+def _mismatch_plan(dark_exp, dark_unit, flat_exp="500.0", flat_unit="ms", extra=()):
+    morning = NIGHT.replace(day=9, hour=7)  # still the 2026-07-08 civil night
+    return group_sessions(
+        {
+            "air": scan_of(
+                [
+                    rec("light", "M 5", NIGHT),
+                    rec("flat", "", morning, exp=flat_exp, unit=flat_unit),
+                    rec("dark", "", morning.replace(minute=5), exp=dark_exp, unit=dark_unit),
+                    *extra,
+                ]
+            )
+        },
+        RIGS,
+    )
+
+
+def test_group_sessions_short_dark_beside_unmatched_flats_is_flagged_mismatch():
+    plan = _mismatch_plan("2.0", "s")
+
+    assert plan["sessions"][0]["darkflats"] == []
+    assert [r["darkflat_mismatch"] for r in plan["calibration"]] == ["500ms"]
+
+
+def test_group_sessions_millisecond_dark_beside_unmatched_flats_is_flagged_mismatch():
+    plan = _mismatch_plan("120.0", "ms")
+
+    assert [r["darkflat_mismatch"] for r in plan["calibration"]] == ["500ms"]
+
+
+def test_group_sessions_library_length_dark_beside_unmatched_flats_is_not_flagged():
+    plan = _mismatch_plan("300.0", "s")
+
+    assert "darkflat_mismatch" not in plan["calibration"][0]
+
+
+def test_group_sessions_short_dark_is_not_flagged_when_every_flat_has_dark_flats():
+    morning = NIGHT.replace(day=9, hour=7, minute=10)
+    plan = _mismatch_plan("2.0", "s", extra=[rec("dark", "", morning, exp="500.0", unit="ms")])
+
+    assert len(plan["sessions"][0]["darkflats"]) == 1
+    assert "darkflat_mismatch" not in plan["calibration"][0]
+
+
+def test_group_sessions_short_dark_without_flats_that_night_is_not_flagged():
+    scans = {"air": scan_of([rec("light", "M 5", NIGHT), rec("dark", "", NIGHT, exp="2.0")])}
+
+    plan = group_sessions(scans, RIGS)
+
+    assert "darkflat_mismatch" not in plan["calibration"][0]
+
+
+def test_calibration_sets_mismatched_dark_flats_get_no_library_destination():
+    plan = _mismatch_plan("2.0", "s")
+
+    (entry,) = calibration_sets(plan["calibration"], RIGS)
+
+    assert entry["destination"] is None
+    assert "wrong exposure" in entry["reason"] and "500ms" in entry["reason"]
+    assert entry["darkflat_mismatch"] == "500ms"
+
+
+# ── flat vs dark-flat counts (2026-12-11) ────────────────────────────────────
+
+
+def _flat_set(n_flats, n_darkflats, night=NIGHT):
+    flats = [rec("flat", "", night.replace(minute=i), exp="0.5") for i in range(n_flats)]
+    darks = [
+        rec("darkflat", "", night.replace(minute=30 + i), exp="0.5") for i in range(n_darkflats)
+    ]
+    return {"name": "M_5 RASA8 ASI2600MCAir 2026-07-08", "flats": flats, "darkflats": darks}
+
+
+def test_flat_count_mismatches_equal_counts_report_nothing():
+    from intake_scan import flat_count_mismatches
+
+    assert flat_count_mismatches([_flat_set(3, 3), _flat_set(0, 0)]) == []
+
+
+def test_flat_count_mismatches_fewer_dark_flats_is_reported_with_both_counts():
+    from intake_scan import flat_count_mismatches
+
+    (found,) = flat_count_mismatches([_flat_set(5, 2)])
+
+    assert (found["flats"], found["darkflats"]) == (5, 2)
+    assert found["night"] == dt.date(2026, 7, 8) and len(found["records"]) == 7
+
+
+def test_flat_count_mismatches_counts_each_hosted_night_separately():
+    from intake_scan import flat_count_mismatches
+
+    sess = _flat_set(3, 3)
+    later = _flat_set(4, 0, night=NIGHT.replace(day=10))
+    sess["flats"] += later["flats"]
+
+    (found,) = flat_count_mismatches([sess])
+
+    assert found["night"] == dt.date(2026, 7, 10) and found["darkflats"] == 0
+
+
+# ── flat rotator angles (2026-12-11) ─────────────────────────────────────────
+
+
+def _angle_session(light_rots, flat_rots, name="M_5 RASA8 ASI2600MCAir 2026-07-08"):
+    lights = [
+        {**rec("light", "M 5", NIGHT.replace(minute=i)), "rot": r} for i, r in enumerate(light_rots)
+    ]
+    flats = [
+        {**rec("flat", "", NIGHT.replace(minute=30 + i)), "rot": r} for i, r in enumerate(flat_rots)
+    ]
+    return {
+        "name": name,
+        "source": "air",
+        "cam": "2600MC",
+        "night": dt.date(2026, 7, 8),
+        "lights": lights,
+        "flats": flats,
+    }
+
+
+def test_flat_angle_mismatches_matching_and_flipped_angles_report_nothing():
+    from intake_scan import flat_angle_mismatches
+
+    sess = _angle_session(["92.7", "273.9"], ["271.9", "271.9"])
+
+    assert flat_angle_mismatches([sess]) == []
+
+
+def test_flat_angle_mismatches_empty_flat_angle_beside_angled_lights_is_reported():
+    from intake_scan import flat_angle_mismatches
+
+    (found,) = flat_angle_mismatches([_angle_session(["40.54"], ["", ""])])
+
+    assert found["empty"] == 2 and found["off"] == {} and found["light_angles"] == [40.54]
+
+
+def test_flat_angle_mismatches_flat_at_an_angle_no_light_used_is_reported():
+    from intake_scan import flat_angle_mismatches
+
+    (found,) = flat_angle_mismatches([_angle_session(["250"], ["250", "310", "310"])])
+
+    assert found["empty"] == 0 and found["off"] == {310.0: 2}
+
+
+def test_flat_angle_mismatches_rig_without_rotator_reports_nothing():
+    from intake_scan import flat_angle_mismatches
+
+    assert flat_angle_mismatches([_angle_session(["", ""], ["", ""])]) == []
+
+
+def test_flat_angle_mismatches_two_target_night_compares_with_sibling_lights():
+    from intake_scan import flat_angle_mismatches
+
+    first = _angle_session(["325"], [], name="M_33 RASA8 ASI2600MCAir 2026-07-08")
+    host = _angle_session(["251.3"], ["251.3", "325"])
+
+    assert flat_angle_mismatches([first, host]) == []
+
+
+def test_flat_angle_mismatches_library_host_uses_filed_light_names():
+    from intake_scan import flat_angle_mismatches
+
+    host = {**_angle_session([], [""]), "library_path": "/lib/M_5"}
+    filed = ["Light_M 5_300.0s_Bin1_2600MC_gain100_20260708-220000_246deg_-20.0C_0001.fit"]
+
+    (found,) = flat_angle_mismatches([host], lambda sess: filed)
+
+    assert found["empty"] == 1 and found["light_angles"] == [246.0]
+
+
+def test_flat_angle_mismatches_second_light_angle_without_flats_is_uncovered():
+    from intake_scan import flat_angle_mismatches
+
+    first = _angle_session(["325"], [], name="M_33 RASA8 ASI2600MCAir 2026-07-08")
+    host = _angle_session(["251.3"], ["251.3", "251.3"])
+
+    (found,) = flat_angle_mismatches([first, host])
+
+    assert found["uncovered"] == [325.0] and not found["off"] and not found["empty"]
+
+
+def test_flat_angle_mismatches_meridian_flip_is_not_an_uncovered_angle():
+    from intake_scan import flat_angle_mismatches
+
+    assert flat_angle_mismatches([_angle_session(["92.7", "273.9"], ["271.9"])]) == []
+
+
+# ── dark-flats shot on a later night than their flats (2026-12-11) ───────────
+# A dark-flat set belongs to ONE flat set. Shot on a later civil night (a
+# reshoot after lunch), it may join only the most recent earlier flat set of
+# that camera, at exactly that exposure — never skipping back past a flat set,
+# never forward to a later one.
+
+FLAT_MORNING = NIGHT.replace(day=9, hour=7)  # civil night 2026-07-08
+RESHOOT = NIGHT.replace(day=9, hour=13)  # after noon: civil night 2026-07-09
+
+
+def _late_plan(*extra, **kwargs):
+    science = [
+        rec("light", "M 5", NIGHT),
+        rec("flat", "", FLAT_MORNING, exp="391.7", unit="ms"),
+        *extra,
+    ]
+    return group_sessions({"air": scan_of(science)}, RIGS, **kwargs)
+
+
+def test_group_sessions_later_night_dark_joins_the_previous_flat_set():
+    plan = _late_plan(rec("dark", "", RESHOOT, exp="391.7", unit="ms"))
+
+    (darkflat,) = plan["sessions"][0]["darkflats"]
+    assert darkflat["night"] == dt.date(2026, 7, 8)
+    assert darkflat["shot_night"] == dt.date(2026, 7, 9)
+    assert plan["calibration"] == [] and plan["unattached"] == []
+
+
+def test_group_sessions_later_night_dark_at_another_exposure_is_not_adopted():
+    plan = _late_plan(rec("dark", "", RESHOOT, exp="250.0", unit="ms"))
+
+    assert plan["sessions"][0]["darkflats"] == []
+    assert len(plan["calibration"]) == 1
+
+
+def test_group_sessions_later_night_dark_does_not_skip_back_past_a_flat_set():
+    # Flats at 250 ms on 07-07, then flats at 391.7 ms on 07-08: a 250 ms dark
+    # shot on 07-09 stops at the 07-08 set, which it does not match.
+    older = NIGHT.replace(day=8, hour=7)  # civil night 2026-07-07
+    plan = _late_plan(
+        rec("light", "M 5", NIGHT.replace(day=7)),
+        rec("flat", "", older, exp="250.0", unit="ms"),
+        rec("dark", "", RESHOOT, exp="250.0", unit="ms"),
+    )
+
+    assert all(s["darkflats"] == [] for s in plan["sessions"])
+    assert len(plan["calibration"]) == 1
+
+
+def test_group_sessions_dark_never_joins_a_later_flat_set():
+    before = NIGHT.replace(day=7, hour=20)  # civil night 2026-07-07, before the flats
+    plan = _late_plan(rec("dark", "", before, exp="391.7", unit="ms"))
+
+    assert plan["sessions"][0]["darkflats"] == []
+    assert len(plan["calibration"]) == 1
+
+
+def test_group_sessions_dark_beside_its_own_nights_flats_is_not_sent_back():
+    # The dark's own night has flats (at another exposure): that is the most
+    # recent flat set, so the earlier matching set is out of reach.
+    plan = _late_plan(
+        rec("light", "M 5", NIGHT.replace(day=9)),
+        rec("flat", "", RESHOOT.replace(hour=14), exp="600.0", unit="ms"),
+        rec("dark", "", RESHOOT, exp="391.7", unit="ms"),
+    )
+
+    assert all(s["darkflats"] == [] for s in plan["sessions"])
+    assert [r["darkflat_mismatch"] for r in plan["calibration"]] == ["600ms"]
+
+
+def test_group_sessions_later_night_library_length_dark_is_not_adopted():
+    plan = group_sessions(
+        {
+            "air": scan_of(
+                [
+                    rec("light", "M 5", NIGHT),
+                    rec("flat", "", FLAT_MORNING, exp="60.0", unit="s"),
+                    rec("dark", "", RESHOOT, exp="60.0", unit="s"),
+                ]
+            )
+        },
+        RIGS,
+    )
+
+    assert plan["sessions"][0]["darkflats"] == []
+    assert len(plan["calibration"]) == 1
+
+
+def test_group_sessions_later_night_dark_of_another_camera_is_not_adopted():
+    plan = _late_plan(rec("dark", "", RESHOOT, cam="QHYminiCam8M", exp="391.7", unit="ms"))
+
+    assert plan["sessions"][0]["darkflats"] == []
+
+
+def test_group_sessions_adopted_dark_flat_follows_its_flats_through_the_night_filter():
+    late = rec("dark", "", RESHOOT, exp="391.7", unit="ms")
+
+    with_flats = _late_plan(late, nights={dt.date(2026, 7, 8)})
+    assert len(with_flats["sessions"][0]["darkflats"]) == 1
+
+    own_night = _late_plan(
+        rec("dark", "", RESHOOT, exp="391.7", unit="ms"), nights={dt.date(2026, 7, 9)}
+    )
+    assert own_night["sessions"] == [] and own_night["calibration"] == []
+
+
+def test_group_sessions_adopted_dark_flats_cover_the_flats_so_no_mismatch_is_flagged():
+    plan = _late_plan(
+        rec("dark", "", FLAT_MORNING.replace(minute=5), exp="250.0", unit="ms"),
+        rec("dark", "", RESHOOT, exp="391.7", unit="ms"),
+    )
+
+    assert len(plan["sessions"][0]["darkflats"]) == 1
+    assert "darkflat_mismatch" not in plan["calibration"][0]
+
+
+def test_late_dark_flat_sets_reports_the_night_they_were_shot():
+    from intake_scan import late_dark_flat_sets
+
+    plan = _late_plan(
+        rec("dark", "", RESHOOT, exp="391.7", unit="ms"),
+        rec("dark", "", RESHOOT.replace(minute=1), exp="391.7", unit="ms"),
+    )
+
+    (found,) = late_dark_flat_sets(plan["sessions"])
+    assert found["session"] == "M_5 RASA8 ASI2600MCAir 2026-07-08"
+    assert found["night"] == dt.date(2026, 7, 8)
+    assert found["shot_night"] == dt.date(2026, 7, 9)
+    assert found["count"] == 2 and len(found["records"]) == 2
