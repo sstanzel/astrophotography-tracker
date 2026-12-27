@@ -490,6 +490,129 @@ under the same guard as `--apply` (`--unmounted-ok` overrides). The
 `--apply` guard itself (2026-10-21) already prevents the duplicate copy, so
 this is wording and a `--reimport` guard, not a safety hole.
 
+## Rejected frames: reclaim the space, keep the record (`purge.py`)
+
+**Status:** idea · 2026-12-27 · **build this first** (the two entries below
+lose their data if rejects are deleted before it exists)
+
+Rejected lights take real space, and nothing in the tracker clears them. The
+catch: scan deletes and re-inserts a session's `frames` rows from disk on every
+run, so a deleted reject vanishes from `tracker.db` at the next refresh. The
+`[capture]` block in notes.toml only partly protects against this.
+`lights_captured` never decreases, but `lights_rejected` follows the disk while
+any light remains, so after a purge it reads 0. No per-frame time, pointing or
+reason survives.
+
+Sketch:
+
+- **Record first, then delete.** Before removing anything, write one line per
+  frame: original name, capture time, exposure, filter, sequence number, HFR
+  (star size), RMS (guiding error), size, pointing (RA/Dec from the header),
+  reject reason if known, date removed. Optionally keep a small JPEG so the
+  frame can still be rated later.
+- **Where the record lives.** Steve's idea was a database entry. Suggested
+  form: a small file in the session folder, which scan reads back into the
+  database as "rejected, removed". `tracker.db` then stays fully rebuildable
+  and the record moves with the session between libraries. A row written only
+  to `tracker.db` would be lost at the next rebuild.
+- **House rules:** preview by default, `--apply` to act, `--only` to limit,
+  log to actions.log. Lights in `Rejected/` (any case) or marked `BAD_` only.
+- **Totals:** captured and rejected counts include removed frames. Kept hours
+  do not change.
+- **Intake:** a purged file still in the import area is reported today as "in
+  neither staging nor the library — deleted by hand?", and `--reimport` would
+  copy it back. Intake must read the record and treat the frame as purged.
+  Related: "Intake ledger: reconciliation vs culled frames".
+
+Open: a minimum age before purging, or only after the session is integrated?
+
+## Count frames that never arrived (gaps in the sequence numbers)
+
+**Status:** idea · 2026-12-27
+
+Some rejects never reach the library: they were not imported, or were deleted
+during the session to save copying. The reject rate then reads too low. The
+number at the end of each filename (`frames.sequence_index`) shows many of
+them: 0041 followed by 0044 means two are missing.
+
+Sketch: sort each session's lights by time, split into runs wherever the number
+goes back down, and count the missing numbers inside each run. Check each gap
+against the clock: the elapsed time should have room for that many exposures.
+Estimate each missing frame's time from its neighbors so it can be plotted.
+
+Rules:
+
+- Report **missing** as its own number, never added to **rejected**. The cause
+  is unknown: deleted, not imported, or a failed save.
+- Leave out frames recorded as purged (entry above).
+- Frames missing from the start or end of a run may leave no gap. Those are
+  often the twilight and low-altitude ones, so the count is a minimum.
+
+Verify first, on real nights from each program: when does the number restart,
+and is it shared across filters, frame types or targets? The intake ledger
+offers a cross-check, since it lists what was actually copied.
+
+## Reject analysis: sky map, reasons and reject rates
+
+**Status:** idea · 2026-12-27 · depends on the two entries above
+
+Use a year of keep/reject decisions to find what blocks the view from a site
+(roofline, trees, horizon), and to see how season and setting affect imaging.
+Works from the decisions alone, with no image analysis. **Location is the
+primary filter:** never mix sites on one map.
+
+**1. Position for every light, kept and rejected.** Altitude and azimuth come
+from RA/Dec, capture time and site coordinates; the sun's altitude comes from
+time and site. Scan does not read RA/Dec today (`read_fits_header()` samples
+one kept light per session, for site and instrument), so this adds a header
+read per light, cached. Check which pointing keywords ASIAir and NINA files
+carry. `captured_at_utc` holds device-local time despite its name, so convert
+it before computing positions.
+
+**2. A likely reason for each reject:**
+
+| Reason | Evidence |
+|---|---|
+| Daylight | Sun above −18° (astronomical twilight), dusk as well as dawn |
+| Obstruction | Same patch of sky rejected on many different nights, few or no kept frames there |
+| Clouds | Rejects spread across the sky on one night, or a high cloud-cover reading |
+| Tracking | High RMS or HFR (only in filenames that carry them) |
+| Unknown | None of the above, or several at once |
+
+Kept frames matter as much as rejects: a kept frame shows that patch was
+usable, while a cloudy night affects random patches. Repetition across nights
+is what separates a roof from weather. The result is a likelihood, not proof.
+
+**3. Sky map.** Project frames onto a sphere (or a flat all-sky circle), colored
+by reject rate with the frame count shown, so a patch with two frames does not
+look as certain as one with two hundred. Filters: location, season, rig, reason.
+The roofline should stand out. The true horizon will only show where imaging
+went that low. Expect trees to differ between summer and winter, and the
+roofline to shift if the mount stands in a different spot; the location record
+may need a mount position.
+
+**4. Rating page (the more advanced version).** Thumbnails of rejects, one key
+each for obstruction, clouds, tracking, daylight or other, with the guess from
+step 2 preselected. Ratings are hand-entered data, so they belong in the
+per-session record from the purge entry, not only in `tracker.db`. They also
+measure how good the automatic guess is.
+
+**5. Other slices.** Reject rate by hour of night, month, altitude, moon, rig,
+outside temperature and cloud cover. Always show kept, rejected and missing
+counts beside the rate. Outside temperature and cloud cover are already
+fetched: `populate_notes.py` pulls hourly Open-Meteo values, then stores only
+the session average. Keeping the hourly values gives per-frame weather with no
+new source.
+
+Later use: export the result as a horizon file for NINA, to avoid planning
+exposures behind the roof.
+
+Keep maps built from home data out of the public repository, along with the
+coordinates. Same rule as `locations.toml`.
+
+**Suggested order:** purge record → sequence gaps → positions and hourly
+slices → sky map → rating page.
+
 ## Done
 
 - **Library darks/bias staged and filed (2026-10-20)** — intake stages each
