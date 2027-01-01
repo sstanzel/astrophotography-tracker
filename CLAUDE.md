@@ -258,6 +258,9 @@ Key files in `_organization/tracker/`:
   in the import area. `tools/` (new) holds read-only troubleshooting reports; `tools/where.py
   <file|folder>` says what the name parses to, the plan's decision and the
   ledger row or origin — the first step for "why is this not in the plan?".
+  `tools/field_check.py` (2026-12-31, prototype; needs NumPy, so run with
+  `uv run --script`) measures star-field jumps, drift and rotation across one
+  night's lights; next steps in BACKLOG "Track star-field movement".
 - **Rejects: NINA's `BAD_` marker and the folder's case (2026-12-12).** Every
   grammar accepts an optional leading `BAD_` (group `marked`; NINA's Image
   History thumbs-down). A marked light is rejected wherever it sits; intake

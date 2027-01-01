@@ -633,6 +633,63 @@ flat-hosting rules, so "the lights a flat set goes with" means the same
 thing as in a plan. The plan's attention note covers only sets it is about
 to copy; this lists every set, including nights already imported.
 
+### How the star field moved during a night (`field_check.py`)
+
+`field_check.py` (added 2026-12-31, prototype) answers "did the target change,
+did the mount jump, is the field rotating?" from the stars themselves. Give it
+one folder of light frames from one camera and one night. It only reads the
+images; the one file it writes is the table named with `--csv`, and it refuses
+to overwrite an existing file. It works anywhere a folder of uncompressed
+`.fit`/`.fits` lights exists: import area, staging or library.
+
+It needs NumPy, which the tracker's own environment does not have, so run it
+with `uv`, which fetches NumPy by itself the first time (one line, from this
+folder):
+
+```
+uv run --script tools/field_check.py "/Volumes/stream/Pictures Stream/Pictures to Import/Astro_imports/Mele2_data/NINA/Redcat51_minicam8/2026-11-08/LIGHT" --csv ~/Desktop/field_check_2026-11-08.csv
+```
+
+Verify: the last line says `Saved N rows`, where N is the number of frames it
+could open. Options: `--jump 60` sets how many pixels in one step count as a jump;
+`--start "2026-11-08T21:30"` and `--end "2026-11-08T22:30"` (local time) limit
+the frames.
+
+| Column | Meaning |
+|---|---|
+| `match` | 0 to 1, how well the stars line up with the previous usable frame. Unrelated fields score 0.02 to 0.05. A filter change lowers it |
+| `step` | pixels moved since the previous usable frame, dithers included |
+| `drift` | pixels from the first frame of this field, at the image center |
+| `rot` | degrees turned since the first frame of this field |
+| `stars` | stars matched to the previous usable frame |
+
+| Flag | What it means | Where to look |
+|---|---|---|
+| `NEW FIELD` | no stars in common: new target, or pointing lost | the sequence; the frame's `RA`/`DEC` |
+| `JUMP` | same field, moved further than `--jump` in one step | recenter, lost guide star, cable snag |
+| `FLIP` | same field turned about 180 degrees | normal at a meridian flip |
+| `HEADER MOVED` | recorded RA/Dec moved, the stars did not | mount sync or pointing-model change; the images are fine |
+| `HEADER STAYED` | the stars moved, recorded RA/Dec did not | slipping clutch, loose saddle, bumped tripod |
+| `SATURATED`, `FEW STARS` | frame cannot be measured, skipped | light left on; cloud, dew, focus, cover |
+| `UNREADABLE` | the file could not be opened | network drive; open it in Finder |
+
+On the dual rig, run it on both cameras: movement in both points to the mount,
+movement in only one points to that scope or camera. The summary's hourly rates
+are straight-line fits; read the rotation range too, because rotation is often
+not steady.
+
+| Message | Fix |
+|---|---|
+| `command not found: uv` | `uv` is not installed on this Mac; use mbpm1 |
+| `Folder not found` | mount the drive; put the path in double quotes |
+| `already exists. Choose a new name` | change the `--csv` file name |
+
+Checked on synthetic frames with known movement and on the 2026-11-08
+Redcat51 + minicam8 night (64 of 65 frames). Not yet checked on a real meridian
+flip, a color camera's full night, or ASIAir files. It does not identify the
+target; it only says whether frames show the same stars. Next steps:
+docs/BACKLOG.md, "Track star-field movement frame to frame".
+
 ## Recording publishes & prints
 
 No script — append a block to the session's or integration's `notes.toml` /

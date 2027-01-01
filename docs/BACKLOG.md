@@ -613,6 +613,66 @@ coordinates. Same rule as `locations.toml`.
 **Suggested order:** purge record → sequence gaps → positions and hourly
 slices → sky map → rating page.
 
+## Track star-field movement frame to frame (`field_check.py` into the tracker)
+
+**Status:** idea, with a working prototype · 2026-12-31 · Steve plans to start 2027-01-01
+
+Measure, for every light, how far the stars moved and turned since the previous
+frame, and keep it with the session. Jumps (recenter, lost star, bump, target
+change) and slow drift or rotation (polar alignment, flexure) then show up in
+Data Health instead of by blinking frames.
+
+**Prototype:** `tools/field_check.py` (usage, columns and flags: USAGE.md "How
+the star field moved during a night"). Method: average 4x4 pixel blocks,
+subtract the local background, find the shift by cross-correlation, then match
+star positions to solve for shift and rotation, both against the previous frame
+and against the first frame of the field.
+
+**What prompted it (2026-11-08, Redcat51 + minicam8, all lights named only
+"adjacent"):** the target switch had to be found from the images. On that night it showed:
+
+- M 71 to M 31 between the 21:48:49 and 21:56:25 frames (match 0.02).
+- A 72-pixel jump on M 71 at 21:27:30; the header position moved as well.
+- At 00:06:55 on 11-09 the header RA/Dec moved about 1.7 degrees and the stars
+  did not move. A header-only wrong-target check would have been misled.
+- Rotation of about 0.4 degrees on M 71 and 1.1 on M 31, fastest after 02:00
+  (about 0.3 degrees per hour). Cause not established; polar alignment is the
+  first suspect, and PHD2's rotator fault (`analysis/`) should be ruled out.
+
+**Decide first:**
+
+1. **Where it lives.** `astro_tools/` is the home for read-only frame checks
+   shared between projects, and its `CHECKS.md` is the single list of checks
+   (ids `I1` to `I10` are imagery checks). The prototype is in the tracker because
+   that is where it was asked for. Suggestion: measuring code in `astro_tools/`
+   as a new imagery check, so the morning sweep reports it; the tracker stores
+   and shows the results.
+2. **Community libraries first** (the `astro_tools` rule). The prototype reads FITS
+   and matches stars with its own code. Compare with `astropy` (FITS) and
+   `astroalign` (star matching, handles rotation) before building further.
+3. **Whether per-frame measurements may enter `tracker.db`.** Still open in the
+   topic `STATUS.md` (feature comparison, decision 3).
+
+**Then, sketch:**
+
+- **Store:** scan deletes and re-inserts `frames` rows on every run, so values
+  written only to `tracker.db` are lost. Write a small per-session file in the
+  session folder that scan reads back, the same form as the purge record above
+  and the header sidecar in the topic `STATUS.md` step 3. Design the three together.
+- **When:** not on every scan. It reads every pixel: 41 minicam8 frames took under
+  45 s from a local disk, about 5 s each over the network share. Run it once per
+  session, at intake or on request, and skip sessions already measured.
+- **Show:** Data Health findings for a jump, an unexplained new field, header
+  and stars disagreeing, and rotation above a limit; a drift and rotation plot
+  on the session.
+- **Dual rig:** compare the two cameras of one night. Both moved: mount. One
+  moved: that scope.
+- **Dithers:** they are normal movement. Set the jump limit from the session's own
+  typical step, not a fixed 60 pixels.
+- **Tests:** synthetic frames with known shift, rotation, flip, saturation and
+  no stars (the prototype was checked this way; the tests are not written yet).
+  Real cases still needed: a meridian flip, a color camera, ASIAir files.
+
 ## Done
 
 - **Library darks/bias staged and filed (2026-10-20)** — intake stages each
