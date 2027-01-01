@@ -650,8 +650,43 @@ and against the first frame of the field.
 2. **Community libraries first** (the `astro_tools` rule). The prototype reads FITS
    and matches stars with its own code. Compare with `astropy` (FITS) and
    `astroalign` (star matching, handles rotation) before building further.
+   **Answered 2027-01-01: use the libraries.** Same 2026-11-08 night (65
+   lights) through the prototype and through `astropy` + `sep` + `astroalign`:
+   both find the same two fields (M 71 → M 31 at 21:56:25) and the 72 px jump;
+   per frame the median difference is 0.1 px in step, 0.1 px in drift and
+   0.002° in rotation, the largest 1.9 px and 0.03°. Recipe that matched: stars
+   found by `sep` on a 4x4 block-averaged copy (`astropy.nddata.block_reduce`),
+   brightest 100 passed to `astroalign.find_transform` as point lists, its
+   default 50 control points. Do not lower `max_control_points`: at 25 the
+   filter changes produced 6 false NEW FIELDs, at 15 there were 42 (each filter
+   has a different set of brightest stars). Speed: 32 s for the night from the
+   Stream SSD (about 0.5 s a frame, 80% of it in `find_transform`) against the
+   prototype's 6 s. A 180° meridian flip is an ordinary rotation to
+   `astroalign`, so the upside-down retry goes away. Replaces about 150 of the
+   prototype's 310 lines (FITS reader, star finder, correlation, fit). The
+   flags, thresholds and summaries stay.
 3. **Whether per-frame measurements may enter `tracker.db`.** Still open in the
    topic `STATUS.md` (feature comparison, decision 3).
+
+**Decided 2027-01-01 (Steve):**
+
+- **One `frames.csv` per session**, beside `notes.toml`, one row per light. It is the
+  record; scan reads it into a table joined to `frames` by file name, so `tracker.db`
+  stays rebuildable (this answers item 3 and STATUS decision 3 for data kept this
+  way). The same file carries the header sidecar (STATUS step 3) and later the purge
+  record, as columns. Each row notes the method version.
+- **The tracker stays on the standard library.** The measuring code lives in
+  `astro_tools` (answers item 1); intake runs it with `uv run --project`.
+- **Runs during `intake.py --apply`**, after hash verification, on the staged copies,
+  per camera per night (a target change between two sessions is expected; inside
+  one it is a notice). A failed measurement is noted, never blocks the import. Plus a
+  backfill command for sessions with no `frames.csv`, safe to stop and restart.
+- **Notices go to a tracker-owned `[field]` section in `notes.toml`**, rewritten from
+  `frames.csv` by `populate_notes.py` each refresh (the `flats_match` precedent), plus
+  a work-queue marker and the dashboard. A hand-kept `ok = [...]` list in the same
+  section dismisses a notice and survives the rewrite.
+- **Open:** choosing the reference frame (see below) and the dashboard layout
+  ("Dashboard: tabs instead of one long page") before any charts are added.
 
 **Then, sketch:**
 
@@ -672,6 +707,45 @@ and against the first frame of the field.
 - **Tests:** synthetic frames with known shift, rotation, flip, saturation and
   no stars (the prototype was checked this way; the tests are not written yet).
   Real cases still needed: a meridian flip, a color camera, ASIAir files.
+- **Reference frame, two passes (proposed 2027-01-01).** The prototype skips
+  SATURATED and FEW STARS frames before they can become the reference, but a poor
+  frame with 12+ stars (thin cloud, a tree, dew, trailing) can still become it, and
+  a poor frame mid-session that fails to match is declared NEW FIELD, splitting the
+  field and becoming the new reference. Intake measures a whole camera-night, so:
+  (1) find stars in every frame, keeping count and sharpness (`sep`); (2) start a
+  new field only when the failing frame **and the next two** all fail against the
+  last good frame, otherwise flag the one frame (POOR MATCH); (3) pick as
+  reference the frame that matches the most others in its field (ties: star
+  count, sharpness), the way WBPP auto-picks its registration reference, which on
+  a mixed-filter night tends to be a broadband frame; (4) report drift and
+  rotation relative to the field's first good frame, measured through the
+  reference, so the numbers read as they do now.
+
+## Dashboard: tabs instead of one long page
+
+**Status:** decided 2027-01-01 · first step in progress on branch `dashboard-tabs`
+
+The dashboard (`internal/export_html.py`) is one page of 15 stacked panels from
+the first build in July 2026. Session-by-session analysis (star-field charts,
+above) would stretch it further.
+
+**Decided (Steve, 2027-01-01):**
+
+- **One self-contained HTML file** (the OneDrive mirror and offline viewing depend
+  on it). Tabs are plain JavaScript; the tab's name goes in the address
+  (`#cull`), so bookmarks and the Back button work.
+- **Chart.js built into the file** (vendored under `internal/vendor/`), no CDN, so
+  charts work offline.
+- **Tabs follow the pipeline, one per stage, each with its own work-queue items**:
+  Overview → Plan & capture → Cull → Integrate → Edit & publish → Calibration →
+  Sessions → Data health. The Overview keeps the chip counts for every queue,
+  each a link to its tab. STYLE.md's pipeline-flow rule now governs tab order and
+  the order inside each tab. Steve may revisit the order after using it.
+- **Session analysis opens below the Sessions table** when a row is chosen. Move it
+  to its own tab if it grows complicated.
+- **Order of work:** (1) tabs, no new content; (2) `frames.csv` and the measurement
+  in intake; (3) session charts and a library-wide trends view (rotation and drift
+  rate per session over months; later the reject sky map).
 
 ## Done
 
