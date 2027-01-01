@@ -3,12 +3,16 @@
 export_html.py — generate a self-contained HTML dashboard from tracker.db.
 
 Reads the SQLite database produced by scan.py and writes a single
-tracker_dashboard.html file: KPI cards, an integration-by-year chart, a
-top-targets chart, pipeline status, target-goal progress bars, calibration
-status, a quality-control list, and a filterable sessions table.
+tracker_dashboard.html file laid out as tabs that follow the pipeline
+(decided 2027-01-01, docs/BACKLOG.md "Dashboard: tabs instead of one long
+page"): Overview → Plan & capture → Cull → Integrate → Edit & publish →
+Calibration → Sessions → Data health. Each work-queue list sits on the tab of
+the stage where that work is done; the Overview carries every queue's count.
 
-The file is self-contained except for Chart.js, which loads from a CDN.
-It is a snapshot — re-run refresh.py to update.
+The file is fully self-contained: Chart.js is built in from
+internal/vendor/chart.umd.js, so it works offline. The selected tab is in the
+address (tracker_dashboard.html#cull). It is a snapshot — re-run refresh.py
+to update.
 
 Usage:
     python3 export_html.py [--db PATH] [--out PATH]
@@ -328,7 +332,7 @@ def main():
         ORDER BY s.session_date DESC, pt.seq""")
     con.close()
 
-    html = HTML_TEMPLATE.replace("/*DATA*/", json.dumps(data))
+    html = render_html(data)
     with open(args.out, "w") as f:
         f.write(html)
     print(f"Wrote {args.out}")
@@ -339,13 +343,37 @@ def main():
     )
 
 
+CHARTJS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor", "chart.umd.js")
+
+
+def render_html(data: dict) -> str:
+    """Return the dashboard page for ``data``, with Chart.js and the data built in.
+
+    Args:
+        data: The dictionary main() assembles from tracker.db.
+
+    Returns:
+        One self-contained HTML document.
+    """
+    with open(CHARTJS_PATH, encoding="utf-8") as f:
+        chartjs = f.read()
+    # "</" inside a <script> would end it early if a note or name ever held
+    # "</script>"; "<\/" is the same string to JavaScript.
+    payload = json.dumps(data).replace("</", "<\\/")
+    # Split the template at its two markers, so neither inserted text is ever
+    # searched for the other's marker.
+    head, rest = HTML_TEMPLATE.split("/*CHARTJS*/")
+    middle, tail = rest.split("/*DATA*/")
+    return head + chartjs + middle + payload + tail
+
+
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Astrophotography Tracker</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>/*CHARTJS*/</script>
 <style>
   :root {
     --bg:#0f1822; --panel:#18242f; --panel2:#1f2e3c; --ink:#e8eef4;
@@ -406,6 +434,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .chartbox{ position:relative; height:260px; }
   .foot{ color:var(--muted); font-size:11px; margin-top:8px; text-align:center; }
   .scroll{ max-height:420px; overflow:auto; }
+  /* tabs: one per pipeline stage; the open tab's name is in the address */
+  nav.tabs { display:flex; flex-wrap:wrap; gap:4px; margin:18px 0 20px;
+             border-bottom:1px solid var(--line); }
+  nav.tabs a { padding:8px 14px; color:var(--muted); text-decoration:none;
+               border:1px solid transparent; border-bottom:none;
+               border-radius:8px 8px 0 0; margin-bottom:-1px; font-weight:600; }
+  nav.tabs a:hover { color:var(--ink); }
+  nav.tabs a.on { color:var(--ink); background:var(--panel);
+                  border-color:var(--line); border-bottom:1px solid var(--panel); }
+  nav.tabs .n { display:inline-block; margin-left:6px; padding:0 7px;
+                border-radius:9px; background:var(--panel2); color:var(--warn);
+                font-size:11px; font-weight:700; }
+  section.tab[hidden] { display:none; }
+  .panel h2 .n { color:var(--muted); font-weight:600; margin-left:6px; }
+  a.chip { text-decoration:none; }
 </style>
 </head>
 <body>
@@ -414,16 +457,20 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="sub" id="gen"></div>
 </header>
 
+<nav class="tabs" id="tabs"></nav>
+
+<section class="tab" id="tab-overview" data-label="Overview">
 <div class="grid kpis" id="kpis"></div>
+
+<div class="panel">
+  <h2>Work to do</h2>
+  <div class="sub" style="margin-bottom:8px">Every work list, in pipeline order. Each opens the tab where that work is done.</div>
+  <div id="wqChips"></div>
+</div>
 
 <div class="grid two">
   <div class="panel"><h2>Integration by year</h2><div class="chartbox"><canvas id="yearChart"></canvas></div></div>
   <div class="panel"><h2>Top targets by lifetime hours</h2><div class="chartbox"><canvas id="targetChart"></canvas></div></div>
-</div>
-
-<div class="grid two">
-  <div class="panel"><h2>Published</h2><div class="scroll"><table id="pubTable"></table></div></div>
-  <div class="panel"><h2>Printed</h2><div class="scroll"><table id="printTable"></table></div></div>
 </div>
 
 <div class="grid two">
@@ -432,12 +479,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </div>
 
 <div class="panel">
-  <h2>Image Processing Pipeline</h2>
-  <div class="sub" style="margin-bottom:8px">What's next — pick a step, then filter/sort the list.</div>
-  <div id="wqChips" style="margin-bottom:10px"></div>
-  <div style="margin-bottom:10px"><input type="search" id="wqfilter" placeholder="filter this list..."></div>
-  <div class="scroll"><table id="wqTable"></table></div>
+  <h2>Processing to-dos</h2>
+  <div class="sub" style="margin-bottom:8px">From the <code>[future_processing]</code> todo lists in session notes.toml.</div>
+  <div style="margin-bottom:10px"><input type="search" id="todofilter" placeholder="filter to-dos..."></div>
+  <div class="scroll"><table id="todoTable"></table></div>
 </div>
+</section>
+
+<section class="tab" id="tab-capture" data-label="Plan &amp; capture">
+<div class="panel" id="wq-capture"></div>
 
 <div class="panel"><h2>Target goal progress</h2><div id="progress"></div></div>
 
@@ -447,24 +497,42 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div style="margin-bottom:10px"><input type="search" id="tfilter" placeholder="filter by target or name..."></div>
   <div class="scroll"><table id="targetsTable"></table></div>
 </div>
+</section>
+
+<section class="tab" id="tab-cull" data-label="Cull">
+<div class="panel" id="wq-cull"></div>
 
 <div class="panel">
-  <h2>Sessions</h2>
-  <div style="margin-bottom:10px"><input type="search" id="sfilter" placeholder="filter by target, date, scope, sensor..."></div>
-  <div class="scroll"><table id="sessionsTable"></table></div>
+  <h2>Quality-control candidates</h2>
+  <div class="sub" style="margin-bottom:8px">Kept light subs whose NINA metrics exceed HFR&nbsp;&gt;&nbsp;3 or RMS&nbsp;&gt;&nbsp;1.5&Prime; — the first candidates to reject when culling that session. (Only NINA captures record these; ASIAir subs won't appear.)</div>
+  <div class="scroll"><div id="qc"></div></div>
 </div>
+</section>
+
+<section class="tab" id="tab-integrate" data-label="Integrate">
+<div class="panel" id="wq-integrate"></div>
+
+<div class="panel" id="wq-restack"></div>
 
 <div class="panel">
   <h2>Multi-session integrations</h2>
   <div class="scroll"><div id="integrations"></div></div>
 </div>
+</section>
 
-<div class="panel">
-  <h2>Processing to-dos</h2>
-  <div class="sub" style="margin-bottom:8px">From the <code>[future_processing]</code> todo lists in session notes.toml.</div>
-  <div style="margin-bottom:10px"><input type="search" id="todofilter" placeholder="filter to-dos..."></div>
-  <div class="scroll"><table id="todoTable"></table></div>
+<section class="tab" id="tab-edit" data-label="Edit &amp; publish">
+<div class="panel" id="wq-edit"></div>
+
+<div class="grid two">
+  <div class="panel"><h2>Published</h2><div class="scroll"><table id="pubTable"></table></div></div>
+  <div class="panel"><h2>Printed</h2><div class="scroll"><table id="printTable"></table></div></div>
 </div>
+</section>
+
+<section class="tab" id="tab-calibration" data-label="Calibration">
+<div class="panel" id="wq-coverage"></div>
+
+<div class="panel" id="wq-masters"></div>
 
 <div class="panel"><h2>Light &harr; calibration coverage</h2>
   <div id="calCovSummary" class="sub" style="margin-bottom:8px"></div>
@@ -479,18 +547,23 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div style="margin-bottom:10px"><input type="search" id="covfilter" placeholder="filter by camera, status..."></div>
   <div class="scroll"><table id="covTable"></table></div>
 </div>
+</section>
 
+<section class="tab" id="tab-sessions" data-label="Sessions">
 <div class="panel">
-  <h2>Quality-control candidates</h2>
-  <div class="sub" style="margin-bottom:8px">Kept light subs whose NINA metrics exceed HFR&nbsp;&gt;&nbsp;3 or RMS&nbsp;&gt;&nbsp;1.5&Prime; — the first candidates to reject when culling that session. (Only NINA captures record these; ASIAir subs won't appear.)</div>
-  <div class="scroll"><div id="qc"></div></div>
+  <h2>Sessions</h2>
+  <div style="margin-bottom:10px"><input type="search" id="sfilter" placeholder="filter by target, date, scope, sensor..."></div>
+  <div class="scroll"><table id="sessionsTable"></table></div>
 </div>
+</section>
 
+<section class="tab" id="tab-health" data-label="Data health">
 <div class="panel" id="healthPanel">
   <h2>Data health</h2>
   <div id="healthSummary" style="margin-bottom:12px"></div>
   <div class="scroll"><table id="healthTable"></table></div>
 </div>
+</section>
 
 <div class="foot">Generated by export_html.py from tracker.db — re-run refresh.py to update.</div>
 
@@ -718,21 +791,44 @@ function sortableTable(tblEl, cols, data, opts){
     masters:   {label:"Build masters",cols:[["class","Class"],["camera","Camera"],["temp","Temperature","num"],["gain","Gain","num"],["exp","Exposure (s)","num",r=>fmtExp(r.exp)],["frames","Frames","num"],["library","Library"]]},
     coverage:  {label:"Calibration to shoot",cols:[["camera","Camera"],["gain","Gain","num"],["exp","Exposure (s)","num",r=>fmtExp(r.exp)],["subs","Light subs","num"],["hours","Hours","num",r=>fmtH(r.hours)],["temp_min","Temperature min","num"],["temp_max","Temperature max","num"],["dark_status","Dark"],["bias_status","Bias"]]},
   };
+  // Pipeline order (STYLE.md): calibration capture + masters are planning
+  // actions, so they come right after capture in the Overview's list.
   const order = ["capture","coverage","masters","cull","integrate","restack","edit"];
-  let action = order.find(a=>(WL[a]||[]).length) || "cull";
-  const chipsEl = document.getElementById("wqChips");
-  const tbl = document.getElementById("wqTable");
-  const fbox = document.getElementById("wqfilter");
-  let draw = null;
-  function build(){
-    chipsEl.innerHTML = order.map(a=>`<span class="chip ${a===action?'on':''}" data-a="${a}">`+
-      `${SPEC[a].label}<span class="n">${(WL[a]||[]).length}</span></span>`).join("");
-    chipsEl.querySelectorAll(".chip").forEach(ch=>ch.onclick=()=>{action=ch.dataset.a; fbox.value=""; build();});
-    draw = sortableTable(tbl, SPEC[action].cols, WL[action]||[], {getFilter:()=>fbox.value});
+  // The tab each list lives on: the stage where that work is done.
+  const TAB = {capture:"capture", coverage:"calibration", masters:"calibration",
+               cull:"cull", integrate:"integrate", restack:"integrate", edit:"edit"};
+  const HELP = {
+    capture:   "Targets under their goal hours, and planned targets with no sessions yet.",
+    coverage:  "Light combos whose darks (or bias, if the recipe needs it) must be shot, built or refreshed.",
+    masters:   "Dark (and bias) sets with raws but no master file yet.",
+    cull:      "Captured sessions not yet culled. Set culled = true in notes.toml for a night where every frame was kept.",
+    integrate: "Culled sessions not yet stacked.",
+    restack:   "Integrations whose captured data is newer than the built master.",
+    edit:      "Integrated images (sessions or integrations) not yet edited.",
+  };
+  order.forEach(a=>{
+    const el = document.getElementById("wq-"+a), rows = WL[a]||[];
+    el.innerHTML = `<h2>${SPEC[a].label}<span class="n">${rows.length}</span></h2>`+
+      `<div class="sub" style="margin-bottom:8px">${HELP[a]}</div>`+
+      (rows.length>8 ? `<div style="margin-bottom:10px"><input type="search" id="wqf-${a}" placeholder="filter this list..."></div>` : "")+
+      `<div class="scroll"><table id="wqt-${a}"></table></div>`;
+    const fbox = document.getElementById("wqf-"+a);
+    const draw = sortableTable(document.getElementById("wqt-"+a), SPEC[a].cols, rows,
+                               {getFilter:()=>fbox?fbox.value:""});
     draw("");
-  }
-  fbox.oninput = ()=>{ if(draw) draw(fbox.value); };
-  build();
+    if(fbox) fbox.oninput = ()=>draw(fbox.value);
+  });
+  // Overview: every list's count, in pipeline order; each links to its tab.
+  const chipsEl = document.getElementById("wqChips");
+  chipsEl.innerHTML = order.map(a=>`<a class="chip${(WL[a]||[]).length?' on':''}" `+
+    `href="#${TAB[a]}" data-a="${a}">${SPEC[a].label}<span class="n">${(WL[a]||[]).length}</span></a>`).join("");
+  chipsEl.querySelectorAll("a.chip").forEach(ch=>ch.onclick=()=>{
+    // let the tab open first, then bring this list into view
+    setTimeout(()=>document.getElementById("wq-"+ch.dataset.a).scrollIntoView(), 0);
+  });
+  // Tab badges: how much work waits on each tab.
+  window.TAB_COUNTS = {};
+  order.forEach(a=>{ TAB_COUNTS[TAB[a]] = (TAB_COUNTS[TAB[a]]||0) + (WL[a]||[]).length; });
 })();
 
 // ---- processing to-dos ----
@@ -875,6 +971,26 @@ function sortableTable(tblEl, cols, data, opts){
   }
   document.getElementById("sfilter").oninput = e => render(e.target.value);
   render("");
+})();
+
+// ---- tabs (one per pipeline stage; the open tab's name is in the address) ----
+(function(){
+  const TABS = [...document.querySelectorAll("section.tab")];
+  const name = s => s.id.slice(4);
+  const counts = Object.assign({}, window.TAB_COUNTS||{});
+  const v = D.validation || {findings:[]};
+  counts.health = (v.findings||[]).length;
+  const nav = document.getElementById("tabs");
+  nav.innerHTML = TABS.map(s=>`<a href="#${name(s)}" data-t="${name(s)}">${s.dataset.label}`+
+    (counts[name(s)] ? `<span class="n">${counts[name(s)]}</span>` : "")+"</a>").join("");
+  function show(){
+    const want = location.hash.slice(1) || "overview";
+    const open = TABS.find(s=>name(s)===want) || TABS[0];
+    TABS.forEach(s=>s.hidden = (s!==open));
+    nav.querySelectorAll("a").forEach(a=>a.classList.toggle("on", a.dataset.t===name(open)));
+  }
+  window.addEventListener("hashchange", show);
+  show();
 })();
 </script>
 </body>

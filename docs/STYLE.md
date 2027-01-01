@@ -41,6 +41,16 @@ edit. Two standing exceptions:
   calibration surface — it absorbed the Calibration status panel 2026-07-11),
   QC candidates, and Data health close the page.
 
+**Dashboard tabs (2027-01-01).** The dashboard is now tabs, one per stage, in
+this order: **Overview → Plan & capture → Cull → Integrate → Edit & publish →
+Calibration → Sessions → Data health.** Each work list sits on the tab of the
+stage where the work is done, first on that tab, with that stage's detail
+panels below it. The Overview holds the summaries and every list's count in
+the action order above (capture → coverage → masters → cull → …), each linking
+to its tab. A tab shows a count when work waits on it. Open point for Steve:
+the action order puts calibration with planning, while the Calibration tab sits
+after Edit & publish. Moving the tab is one line in `internal/export_html.py`.
+
 ## Emphasis: no shouting
 
 - **ALL CAPS and red are reserved for act-now urgency** (data-loss risk,
