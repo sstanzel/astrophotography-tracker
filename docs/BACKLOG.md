@@ -716,7 +716,9 @@ and against the first frame of the field.
   so a night can hold long stretches of bad frames (intermittent or lasting cloud,
   the moon entering the frame), and counting frames is no proof. A changed target
   must be confirmed by a plate solve or another reliable method.
-- **Plate solve every light (proposed 2027-01-01, tested the same day).** ASTAP
+- **Plate solve every light (decided 2027-01-01, Steve; tested the same day).**
+  A failed solve is also a to-cull signal: it goes to the To cull queue as a
+  suggested reject, with its likely reason, never moved automatically. ASTAP
   (`/Applications/ASTAP.app`, D50 star database in `/usr/local/opt/astap`; the
   solver NINA uses) solved 64 of the 65 lights of 2026-11-08 in 88 s, about
   1.35 s each, from the header position with `-r 30 -z 0 -s 500` (the default
@@ -738,8 +740,17 @@ and against the first frame of the field.
     reference (the solved frame with the most stars), reported from the field's
     first solved frame as today. `astroalign` stays available if per-frame
     rotation needs more precision than 0.1°.
-  - **Target check:** field center against the target's catalog position
-    (STATUS step 2 `targets.toml`); "adjacent" sessions need their own limit.
+  - **Target check:** the target's catalog position (STATUS step 2 `targets.toml`)
+    must fall inside the solved frame. **"Adjacent" (decided 2027-01-01, Steve):**
+    a session counts as adjacent only if its target falls in the frame at all
+    (the two scopes are aligned roughly, not exactly); a target outside the frame
+    is never an adjacent panel of it, so that is a notice. First real case: the 22
+    "M 71 adjacent" lights of 2026-11-08 (names given by the 2026-12-31 rename) all
+    solve with M 71 about 2,400 px below the frame (2.5° from center); the 42 M 31
+    lights hold M 31 0.13 to 0.16° from center. M 71's position for that check was
+    typed in by hand (19h53m46.5s +18°46'45"), because the Sesame lookup failed on
+    2027-01-01 with a redirect loop at both CDS and the Harvard mirror; `targets.py`
+    will need a fallback or a retry before it can fill `targets.toml`.
   - **Header check:** mount RA/Dec and `OBJCTRA/DEC` against the solve, as notices.
   - **Cost:** about 1.35 s a frame, one at a time; several ASTAP processes can run at
     once. Output goes only to the `-o` folder (ASTAP names it by cutting at the last
