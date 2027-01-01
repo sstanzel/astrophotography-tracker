@@ -707,19 +707,46 @@ and against the first frame of the field.
 - **Tests:** synthetic frames with known shift, rotation, flip, saturation and
   no stars (the prototype was checked this way; the tests are not written yet).
   Real cases still needed: a meridian flip, a color camera, ASIAir files.
-- **Reference frame, two passes (proposed 2027-01-01).** The prototype skips
-  SATURATED and FEW STARS frames before they can become the reference, but a poor
-  frame with 12+ stars (thin cloud, a tree, dew, trailing) can still become it, and
-  a poor frame mid-session that fails to match is declared NEW FIELD, splitting the
-  field and becoming the new reference. Intake measures a whole camera-night, so:
-  (1) find stars in every frame, keeping count and sharpness (`sep`); (2) start a
-  new field only when the failing frame **and the next two** all fail against the
-  last good frame, otherwise flag the one frame (POOR MATCH); (3) pick as
-  reference the frame that matches the most others in its field (ties: star
-  count, sharpness), the way WBPP auto-picks its registration reference, which on
-  a mixed-filter night tends to be a broadband frame; (4) report drift and
-  rotation relative to the field's first good frame, measured through the
-  reference, so the numbers read as they do now.
+- **Reference frame, two passes (proposed 2027-01-01, superseded the same day by
+  plate solving, next item).** The prototype skips SATURATED and FEW STARS frames
+  before they can become the reference, but a poor frame with 12+ stars can still
+  become it, and a poor frame that fails to match is declared NEW FIELD. The
+  proposal was to choose the reference from the whole night and start a new field
+  only after three failures in a row. Steve's objection: this runs before culling,
+  so a night can hold long stretches of bad frames (intermittent or lasting cloud,
+  the moon entering the frame), and counting frames is no proof. A changed target
+  must be confirmed by a plate solve or another reliable method.
+- **Plate solve every light (proposed 2027-01-01, tested the same day).** ASTAP
+  (`/Applications/ASTAP.app`, D50 star database in `/usr/local/opt/astap`; the
+  solver NINA uses) solved 64 of the 65 lights of 2026-11-08 in 88 s, about
+  1.35 s each, from the header position with `-r 30 -z 0 -s 500` (the default
+  star limit failed on an M 71 frame). The one failure is the saturated 18:48:01
+  frame. Drift from the solutions matched the prototype to 0.1 px (median; 0.2 px
+  at most); rotation to 0.02° (median; 0.1° at most, over a night that turned
+  about 1.1°). The solutions also showed the headers are hints, not evidence:
+  the 00:06:55 header jump of 1.7° solves to the same field (a mount sync), and
+  at 21:48:49 NINA's `OBJCTRA/OBJCTDEC` already held M 31's position on an M 71
+  frame. The M 71 "adjacent" field center is 2.5° from M 71 itself. Design:
+  - **Each frame stands on its own.** Solved → it has a true center, rotation and
+    scale. Not solved → unmeasurable, with a likely reason (star count and
+    background from the solve or `sep`; sun altitude, moon altitude and moon
+    distance from `astropy`/`astroplan` for twilight and moonlight). An
+    unmeasurable frame never starts or ends a field, however long the stretch.
+  - **A field is a cluster of solved centers.** A target change is confirmed only
+    by solves; returning to an earlier field is recognized. No frame counting.
+  - **Drift and rotation** come from each frame's solution against the field's
+    reference (the solved frame with the most stars), reported from the field's
+    first solved frame as today. `astroalign` stays available if per-frame
+    rotation needs more precision than 0.1°.
+  - **Target check:** field center against the target's catalog position
+    (STATUS step 2 `targets.toml`); "adjacent" sessions need their own limit.
+  - **Header check:** mount RA/Dec and `OBJCTRA/DEC` against the solve, as notices.
+  - **Cost:** about 1.35 s a frame, one at a time; several ASTAP processes can run at
+    once. Output goes only to the `-o` folder (ASTAP names it by cutting at the last
+    dot and writes `.ini` + `.wcs`; read the `.ini`, the `.wcs` has no END card).
+  - **Check before building:** the D50 database's smallest field of view against
+    every rig, the planned long-focal-length scope above all; ASIAir files; a
+    meridian flip; a cloudy stretch; solving without a usable header position.
 
 ## Dashboard: tabs instead of one long page
 
