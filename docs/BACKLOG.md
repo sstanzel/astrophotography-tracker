@@ -737,10 +737,11 @@ above) would stretch it further.
 - **Chart.js built into the file** (vendored under `internal/vendor/`), no CDN, so
   charts work offline.
 - **Tabs follow the pipeline, one per stage, each with its own work-queue items**:
-  Overview → Plan & capture → Cull → Integrate → Edit & publish → Calibration →
-  Sessions → Data health. The Overview keeps the chip counts for every queue,
+  Overview → Plan & capture → Calibration → Cull → Integrate → Edit & publish →
+  Sessions → Data health (Calibration moved up after capture the same day, to
+  match STYLE.md's action order). The Overview keeps the chip counts for every queue,
   each a link to its tab. STYLE.md's pipeline-flow rule now governs tab order and
-  the order inside each tab. Steve may revisit the order after using it.
+  the order inside each tab.
 - **Session analysis opens below the Sessions table** when a row is chosen. Move it
   to its own tab if it grows complicated.
 - **Order of work:** (1) tabs, no new content; (2) `frames.csv` and the measurement

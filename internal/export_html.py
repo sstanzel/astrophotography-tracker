@@ -5,8 +5,8 @@ export_html.py — generate a self-contained HTML dashboard from tracker.db.
 Reads the SQLite database produced by scan.py and writes a single
 tracker_dashboard.html file laid out as tabs that follow the pipeline
 (decided 2027-01-01, docs/BACKLOG.md "Dashboard: tabs instead of one long
-page"): Overview → Plan & capture → Cull → Integrate → Edit & publish →
-Calibration → Sessions → Data health. Each work-queue list sits on the tab of
+page"): Overview → Plan & capture → Calibration → Cull → Integrate →
+Edit & publish → Sessions → Data health. Each work-queue list sits on the tab of
 the stage where that work is done; the Overview carries every queue's count.
 
 The file is fully self-contained: Chart.js is built in from
@@ -499,6 +499,26 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </div>
 </section>
 
+<section class="tab" id="tab-calibration" data-label="Calibration">
+<div class="panel" id="wq-coverage"></div>
+
+<div class="panel" id="wq-masters"></div>
+
+<div class="panel"><h2>Light &harr; calibration coverage</h2>
+  <div id="calCovSummary" class="sub" style="margin-bottom:8px"></div>
+  <div id="calFindings"></div>
+  <div class="sub" style="margin-bottom:8px">Every camera / gain / exposure combo your kept lights use, matched against the
+  library's darks (same camera+gain+exposure, set temperature within &plusmn;5&nbsp;&deg;C; untracked-temperature sets match any)
+  and bias (same camera+gain; sets with no readable gain/ISO match any). <b>ok</b> = a fresh master covers every sub &middot;
+  <b>to build</b> = raws on hand, master not built &middot; <b>to shoot</b> = some subs have no matching calibration data &middot;
+  <b>stale</b> = mastered, but newer raws exist or the master aged past its refresh window &middot; <b>n/a</b> = bias isn't part
+  of the calibration recipe (<code>calibration_thresholds.toml</code> <code>[coverage] require_bias</code>) &middot;
+  <i>low frames</i> = the matched raw set is under its min-frames threshold. Flats are per-session by design and not matched here.</div>
+  <div style="margin-bottom:10px"><input type="search" id="covfilter" placeholder="filter by camera, status..."></div>
+  <div class="scroll"><table id="covTable"></table></div>
+</div>
+</section>
+
 <section class="tab" id="tab-cull" data-label="Cull">
 <div class="panel" id="wq-cull"></div>
 
@@ -526,26 +546,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <div class="grid two">
   <div class="panel"><h2>Published</h2><div class="scroll"><table id="pubTable"></table></div></div>
   <div class="panel"><h2>Printed</h2><div class="scroll"><table id="printTable"></table></div></div>
-</div>
-</section>
-
-<section class="tab" id="tab-calibration" data-label="Calibration">
-<div class="panel" id="wq-coverage"></div>
-
-<div class="panel" id="wq-masters"></div>
-
-<div class="panel"><h2>Light &harr; calibration coverage</h2>
-  <div id="calCovSummary" class="sub" style="margin-bottom:8px"></div>
-  <div id="calFindings"></div>
-  <div class="sub" style="margin-bottom:8px">Every camera / gain / exposure combo your kept lights use, matched against the
-  library's darks (same camera+gain+exposure, set temperature within &plusmn;5&nbsp;&deg;C; untracked-temperature sets match any)
-  and bias (same camera+gain; sets with no readable gain/ISO match any). <b>ok</b> = a fresh master covers every sub &middot;
-  <b>to build</b> = raws on hand, master not built &middot; <b>to shoot</b> = some subs have no matching calibration data &middot;
-  <b>stale</b> = mastered, but newer raws exist or the master aged past its refresh window &middot; <b>n/a</b> = bias isn't part
-  of the calibration recipe (<code>calibration_thresholds.toml</code> <code>[coverage] require_bias</code>) &middot;
-  <i>low frames</i> = the matched raw set is under its min-frames threshold. Flats are per-session by design and not matched here.</div>
-  <div style="margin-bottom:10px"><input type="search" id="covfilter" placeholder="filter by camera, status..."></div>
-  <div class="scroll"><table id="covTable"></table></div>
 </div>
 </section>
 

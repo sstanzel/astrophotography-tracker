@@ -6,8 +6,9 @@ import re
 import export_html
 from export_html import CHARTJS_PATH, render_html
 
-# Pipeline order decided 2027-01-01 (docs/BACKLOG.md "Dashboard: tabs instead of one long page").
-TABS = ["overview", "capture", "cull", "integrate", "edit", "calibration", "sessions", "health"]
+# Pipeline order decided 2027-01-01, calibration moved up after capture the same day
+# (docs/BACKLOG.md "Dashboard: tabs instead of one long page").
+TABS = ["overview", "capture", "calibration", "cull", "integrate", "edit", "sessions", "health"]
 QUEUES = ["capture", "coverage", "masters", "cull", "integrate", "restack", "edit"]
 CHARTJS_SHA256 = "74401d738dd3e03ee5dfb3b6841210fe2c4ead8a960c4011ca4ba0b78a9fd8f3"
 

@@ -314,8 +314,8 @@ dismounted. Re-copy those two after any pipeline re-run to keep the mirror curre
 
 The dashboard's work lists (and the **`worklist.py`** CLI) turn the pipeline into
 next-actions, all derived from the files — no separate to-do list to maintain. Since
-2027-01-01 the dashboard is **tabs by pipeline stage** (Overview → Plan & capture → Cull →
-Integrate → Edit & publish → Calibration → Sessions → Data health; one self-contained file,
+2027-01-01 the dashboard is **tabs by pipeline stage** (Overview → Plan & capture → Calibration →
+Cull → Integrate → Edit & publish → Sessions → Data health; one self-contained file,
 Chart.js built in from `internal/vendor/`, tab name in the address such as `#cull`). Each
 list below is a sortable, filterable panel on its stage's tab; the Overview shows every
 list's count as a link:
